@@ -84,6 +84,14 @@ flowchart TD
   - `severe_bright`: brightness=1.55, contrast=1.25, gamma=1.45, temp=6500K
   - `warm_lighting`: temp=3500K
   - `cool_lighting`: temp=9000K
+- **Deterministic Shift Severity Levels (`shifts.severity_levels`)**:
+  - `brightness`: 0 (1.0), 1 (0.80), 2 (0.60), 3 (0.40), 4 (0.25)
+  - `contrast`: 0 (1.0), 1 (0.80), 2 (0.60), 3 (0.40), 4 (0.25)
+  - `gamma`: 0 (1.0), 1 (0.80), 2 (0.60), 3 (0.40), 4 (0.25)
+  - `gaussian_blur`: 0 (0.0), 1 (1.0), 2 (2.0), 3 (3.5), 4 (5.0)
+  - `gaussian_noise`: 0 (0.0), 1 (8.0), 2 (16.0), 3 (32.0), 4 (48.0)
+  - `uneven_illumination`: 0 (0.0), 1 (0.25), 2 (0.50), 3 (0.75), 4 (0.95) (direction: `left_to_right`)
+  - *Invariant*: Level 0 strictly returns the identical, unmodified image array across all shifts.
 - **Triage Thresholds**:
   - $\tau_{\text{reject}} = 0.65$
   - $\tau_{\text{accept}} = 0.35$
@@ -155,3 +163,28 @@ tile       | 27      | 3        | 10/20             | 4/4/12         | 11/6/28  
   - `num_test_unknown`: 3 (`contamination`: 3)
   - `integrity_hash`: `299b4efbb081bf99f5df73a91bc315c7a9d7ee79fecb8e5308d43779142553d6`
 - **Leakage check**: Disjoint sets verified across train, val, and test partitions.
+
+---
+
+### Prompt 2: Deterministic Illumination Shifts & Severity Grid
+- **Module**: `src/shifts.py` (with re-exports in `src/shifts/__init__.py` and `src/shifts/transforms.py`)
+- **Key Functions**:
+  - `brightness(image=None, factor=1.0)`: Intensity scaling with dual direct/curried syntax.
+  - `contrast(image=None, factor=1.0)`: Midpoint-centered contrast scaling.
+  - `gamma(image=None, g=1.0)`: Deterministic power-law transformation ($g < 1$ darkens, $g > 1$ brightens).
+  - `gaussian_blur(image=None, sigma=0.0)`: OpenCV Gaussian filter with exact sigma.
+  - `gaussian_noise(image=None, std=0.0, seed=42)`: Zero-mean additive Gaussian noise with deterministic seed.
+  - `uneven_illumination(image=None, direction='left_to_right', strength=0.0)`: Spatial lighting gradients (supports horizontal, vertical, diagonal, radial/vignette).
+  - `apply_shift(image, name, level, seed)`: Dispatches config-defined severity levels. Level 0 strictly returns the identical array.
+- **Script**: `scripts/visualize_shifts.py`
+  - Saves 6x5 grid figure to `results/shifts_grid.png`.
+  - Dimensions: 6 shift types $\times$ 5 severity levels (Level 0 Clean + 4 severity levels).
+- **Test Execution 3**: `tests/test_shifts.py`
+  - **Command**: `.venv\Scripts\python.exe -m pytest tests/test_shifts.py -v`
+  - **Status**: PASSED (9/9 passed in 0.43s)
+- **Test Execution 4**: Full Regression Test
+  - **Command**: `.venv\Scripts\python.exe -m pytest -v`
+  - **Status**: PASSED (21/21 passed in 10.84s)
+- **Grid Generation Command**:
+  - **Command**: `.venv\Scripts\python.exe scripts/visualize_shifts.py`
+  - **Verified Output**: Created `results/shifts_grid.png` (1,759,351 bytes).

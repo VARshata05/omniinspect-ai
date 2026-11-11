@@ -80,6 +80,45 @@ dataset:
       unknown: ["bent", "metal_contamination", "thread"]
 
 shifts:
+  # Atomic shift functions with discrete severity levels (Level 0 is clean/identical, 4 severity levels)
+  severity_levels:
+    brightness:
+      0: {factor: 1.0}
+      1: {factor: 0.80}
+      2: {factor: 0.60}
+      3: {factor: 0.40}
+      4: {factor: 0.25}
+    contrast:
+      0: {factor: 1.0}
+      1: {factor: 0.80}
+      2: {factor: 0.60}
+      3: {factor: 0.40}
+      4: {factor: 0.25}
+    gamma:
+      0: {g: 1.0}
+      1: {g: 0.80}
+      2: {g: 0.60}
+      3: {g: 0.40}
+      4: {g: 0.25}
+    gaussian_blur:
+      0: {sigma: 0.0}
+      1: {sigma: 1.0}
+      2: {sigma: 2.0}
+      3: {sigma: 3.5}
+      4: {sigma: 5.0}
+    gaussian_noise:
+      0: {std: 0.0}
+      1: {std: 8.0}
+      2: {std: 16.0}
+      3: {std: 32.0}
+      4: {std: 48.0}
+    uneven_illumination:
+      0: {direction: "left_to_right", strength: 0.0}
+      1: {direction: "left_to_right", strength: 0.25}
+      2: {direction: "left_to_right", strength: 0.50}
+      3: {direction: "left_to_right", strength: 0.75}
+      4: {direction: "left_to_right", strength: 0.95}
+
   # Deterministic illumination shift scenarios evaluated against clean baseline
   levels:
     clean:
