@@ -1,0 +1,148 @@
+# OmniInspect-AI Configuration
+# Central source of truth for seeds, dataset categories, defect splits, shifts, model backbones, and triage thresholds.
+
+system:
+  seed: 42
+  device: "cpu"
+  num_workers: 0
+  image_size: [224, 224]
+
+paths:
+  data_dir: "data/mvtec"
+  splits_dir: "splits"
+  results_dir: "results"
+  configs_dir: "configs"
+
+dataset:
+  categories:
+    - "bottle"
+    - "cable"
+    - "capsule"
+    - "carpet"
+    - "grid"
+    - "hazelnut"
+    - "leather"
+    - "metal_nut"
+    - "pill"
+    - "screw"
+    - "tile"
+    - "toothbrush"
+    - "transistor"
+    - "wood"
+    - "zipper"
+
+  # Defect type partitioning for hybrid benchmarking (Known vs Unknown / Novel)
+  defect_partition:
+    bottle:
+      known: ["broken_large", "broken_small"]
+      unknown: ["contamination"]
+    cable:
+      known: ["cut_inner_wire", "cut_outer_insulation"]
+      unknown: ["bent_wire", "missing_cable", "missing_wire", "poke_insulation"]
+    capsule:
+      known: ["crack", "faulty_imprint"]
+      unknown: ["poke", "scratch", "squeeze"]
+    carpet:
+      known: ["hole", "cut"]
+      unknown: ["color", "metal_contamination", "thread"]
+    hazelnut:
+      known: ["crack", "cut"]
+      unknown: ["hole", "print"]
+    leather:
+      known: ["cut", "fold"]
+      unknown: ["color", "glue", "poke"]
+    metal_nut:
+      known: ["bent", "color"]
+      unknown: ["flip", "scratch"]
+    pill:
+      known: ["crack", "faulty_imprint"]
+      unknown: ["color", "contamination", "pill_type", "scratch"]
+    screw:
+      known: ["scratch_head", "scratch_neck"]
+      unknown: ["manipulated_front", "thread_side", "thread_top"]
+    tile:
+      known: ["crack", "cut"]
+      unknown: ["glue_strip", "gray_stroke", "oil", "rough"]
+    toothbrush:
+      known: ["defective"]
+      unknown: []
+    transistor:
+      known: ["bent_lead", "cut_lead"]
+      unknown: ["damaged_case", "misplaced"]
+    wood:
+      known: ["color", "hole"]
+      unknown: ["liquid", "scratch"]
+    zipper:
+      known: ["broken_teeth", "fabric_border"]
+      unknown: ["fabric_interior", "split_teeth", "squeezed_teeth"]
+    grid:
+      known: ["broken", "glue"]
+      unknown: ["bent", "metal_contamination", "thread"]
+
+shifts:
+  # Deterministic illumination shift scenarios evaluated against clean baseline
+  levels:
+    clean:
+      brightness_factor: 1.0
+      contrast_factor: 1.0
+      gamma: 1.0
+      color_temp_kelvin: 6500
+    mild_dim:
+      brightness_factor: 0.75
+      contrast_factor: 0.90
+      gamma: 0.85
+      color_temp_kelvin: 6500
+    severe_dim:
+      brightness_factor: 0.45
+      contrast_factor: 0.75
+      gamma: 0.65
+      color_temp_kelvin: 6500
+    mild_bright:
+      brightness_factor: 1.25
+      contrast_factor: 1.10
+      gamma: 1.20
+      color_temp_kelvin: 6500
+    severe_bright:
+      brightness_factor: 1.55
+      contrast_factor: 1.25
+      gamma: 1.45
+      color_temp_kelvin: 6500
+    warm_lighting:
+      brightness_factor: 1.0
+      contrast_factor: 1.0
+      gamma: 1.0
+      color_temp_kelvin: 3500
+    cool_lighting:
+      brightness_factor: 1.0
+      contrast_factor: 1.0
+      gamma: 1.0
+      color_temp_kelvin: 9000
+
+patchcore:
+  backbone: "resnet18"  # Lightweight for CPU execution; wide_resnet50_2 also supported
+  layers: ["layer2", "layer3"]
+  coreset_sampling_ratio: 0.05
+  anomaly_threshold: 0.50
+  num_neighbors: 3
+
+yolo:
+  model_type: "yolov8n.pt"
+  conf_threshold: 0.25
+  iou_threshold: 0.45
+  input_size: 224
+
+fusion:
+  method: "condition_aware"  # "condition_aware" | "linear" | "max"
+  base_yolo_weight: 0.50
+  base_patchcore_weight: 0.50
+  condition_penalty_scale: 0.30
+
+triage:
+  # 3-way decision thresholds:
+  # score >= tau_reject -> REJECT
+  # score <= tau_accept and condition_uncertainty <= max_condition_uncertainty -> ACCEPT
+  # else -> REVIEW
+  tau_reject: 0.65
+  tau_accept: 0.35
+  max_condition_uncertainty: 0.40
+

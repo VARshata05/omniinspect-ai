@@ -1,0 +1,60 @@
+# OmniInspect-AI .gitignore
+
+# Python & Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Pytest & Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Datasets (Ignored)
+data/
+!data/.gitkeep
+
+# Model Weights & Checkpoints (Ignored)
+*.pt
+*.pth
+*.onnx
+*.bin
+*.h5
+*.engine
+weights/
+checkpoints/
+runs/
+
+# Cached Features, Memory Banks & Artifacts (Ignored)
+*.npy
+*.npz
+*.pkl
+*.parquet
+cache/
+features_cache/
+.cache/
+
+# Experiment outputs / logs (keep directory structure)
+results/*
+!results/.gitkeep
+
+# Tracked explicitly: configs and deterministic split definitions
+!configs/
+!configs/*.yaml
+!splits/
+!splits/*.json
+!splits/.gitkeep
+
+# IDEs & Operating Systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp

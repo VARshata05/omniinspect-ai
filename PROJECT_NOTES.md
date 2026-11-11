@@ -1,0 +1,133 @@
+# OmniInspect-AI: Project Notes & Session Context
+
+> [!IMPORTANT]
+> This file is updated after each prompt to maintain continuity across sessions. Read this file at the start of every session to inherit all project rules, architectural decisions, configuration parameters, and verified empirical results.
+
+---
+
+## 1. Project Rules & Constraints (Reference Prompt)
+
+```text
+About Project: OmniInspect-AI, a hybrid defect inspection system: YOLO known-defect branch + PatchCore anomaly branch + condition-aware fusion + accept/reject/review triage, evaluated under illumination shift on MVTec AD.
+Constraints: CPU-only laptop, free libraries only, Python 3.10/3.11, pinned requirements.txt.
+Rules: 
+(1) Never invent or hard-code results; every number must come from code I can re-run.
+(2) All seeds, categories, known/unknown defect types and shift levels live in configs/config.yaml.
+(3) No data leakage: splits are created once by scripts/make_splits.py and saved to splits/*.json; no other code may re-split.
+(4) Small modules with docstrings and pytest tests.
+(5) After each task, tell me the exact command to run and the output to expect.
+(6) If a library API differs from your memory, read the installed version's docs instead of guessing.
+```
+
+---
+
+## 2. System Architecture
+
+```mermaid
+flowchart TD
+    Img[Inspection Image] --> Estimator[Condition Estimator: Luminance / Contrast / Entropy]
+    Img --> YOLO[YOLO Branch: Known Defect Detection]
+    Img --> PC[PatchCore Branch: ResNet Feature Extraction & Memory Bank Coreset]
+
+    Estimator --> Fusion[Condition-Aware Fusion Layer]
+    YOLO --> Fusion
+    PC --> Fusion
+
+    Fusion --> Triage[3-Way Triage Engine]
+    Triage -->|Score <= tau_accept AND low uncertainty| Accept[ACCEPT: Normal / Clean]
+    Triage -->|Score >= tau_reject| Reject[REJECT: Defective]
+    Triage -->|Borderline score OR High Shift Uncertainty| Review[REVIEW: Human Queue]
+```
+
+---
+
+## 3. Key Decisions & Rationale
+
+1. **CPU Optimization**:
+   - Deployed CPU-only build of PyTorch (`2.15.0+cpu`) and torchvision (`0.29.2+cpu`).
+   - Default feature extractor uses `resnet18` for fast CPU evaluation; `wide_resnet50_2` supported for high precision.
+   - Patch neighborhood pooling uses `AvgPool2d(kernel_size=3, stride=1, padding=1)`.
+2. **Strict Zero-Leakage Data Splitting (Rule 3)**:
+   - `scripts/make_splits.py` is the single source of truth for splits, outputting `splits/{category}.json`.
+   - Each split file includes a SHA-256 `integrity_hash`.
+   - `src/data/dataset.py` validates the cryptographic hash before loading and will reject modified split files.
+   - Overlap assertions check that `train_normal`, `val_normal`, and `test` sets are strictly disjoint.
+3. **Condition-Aware Adaptive Fusion**:
+   - Under nominal lighting: YOLO and PatchCore scores are balanced.
+   - Under severe illumination shifts (extreme dimming, bright glare, color temperature shifts): PatchCore features may drift. The fuser penalizes the PatchCore weight proportionally to `condition_uncertainty`, while preserving confident YOLO known-defect alarms.
+4. **3-Way Triage Strategy**:
+   - `ACCEPT`: score $\le \tau_{\text{accept}}$ (0.35) and condition uncertainty $\le 0.40$.
+   - `REJECT`: score $\ge \tau_{\text{reject}}$ (0.65).
+   - `REVIEW`: borderline anomaly score ($0.35 < \text{score} < 0.65$) OR illumination uncertainty $> 0.40$.
+5. **Git Tracking Policy**:
+   - Ignored: `data/` (raw MVTec AD datasets), model weights (`*.pt`, `*.pth`), cached features/memory banks (`*.npy`, `*.pkl`).
+   - Tracked: `configs/config.yaml`, `splits/*.json`, source code (`src/`), `scripts/`, `tests/`, `README.md`, `requirements.txt`.
+
+---
+
+## 4. Current Configuration Summary (`configs/config.yaml`)
+
+- **Random Seed**: `42`
+- **Device**: `cpu`
+- **Standard Image Size**: `[224, 224]`
+- **Categories (15 MVTec AD categories)**:
+  - Objects: `bottle`, `cable`, `capsule`, `hazelnut`, `metal_nut`, `pill`, `screw`, `toothbrush`, `transistor`, `zipper`
+  - Textures: `carpet`, `grid`, `leather`, `tile`, `wood`
+- **Defect Partitioning Example (`bottle`)**:
+  - Known: `["broken_large", "broken_small"]`
+  - Unknown/Novel: `["contamination"]`
+- **Illumination Shift Profiles**:
+  - `clean`: brightness=1.0, contrast=1.0, gamma=1.0, temp=6500K
+  - `mild_dim`: brightness=0.75, contrast=0.90, gamma=0.85, temp=6500K
+  - `severe_dim`: brightness=0.45, contrast=0.75, gamma=0.65, temp=6500K
+  - `mild_bright`: brightness=1.25, contrast=1.10, gamma=1.20, temp=6500K
+  - `severe_bright`: brightness=1.55, contrast=1.25, gamma=1.45, temp=6500K
+  - `warm_lighting`: temp=3500K
+  - `cool_lighting`: temp=9000K
+- **Triage Thresholds**:
+  - $\tau_{\text{reject}} = 0.65$
+  - $\tau_{\text{accept}} = 0.35$
+  - $\text{max\_condition\_uncertainty} = 0.40$
+
+---
+
+## 5. Verified Real Results Log
+
+*All results below were executed and verified locally:*
+
+### Test Execution 1: Initial Smoke & Split Test
+- **Command**: `.venv\Scripts\python.exe -m pytest -v`
+- **Date**: 2026-11-11
+- **Status**: PASSED (5/5 tests in 11.20s)
+- **Log Summary**:
+  - `tests/test_smoke.py::test_imports` PASSED
+  - `tests/test_smoke.py::test_torch_cpu_forward_pass` PASSED
+  - `tests/test_smoke.py::test_pipeline_smoke` PASSED
+  - `tests/test_splits.py::test_config_loading` PASSED
+  - `tests/test_splits.py::test_leak_free_split_generation` PASSED
+
+### Test Execution 2: Full Dataset & Feature Extractor Suite
+- **Command**: `.venv\Scripts\python.exe -m pytest -v`
+- **Date**: 2026-11-11
+- **Status**: PASSED (10/10 tests in 12.15s)
+- **Log Summary**:
+  - `tests/test_dataset.py::test_split_integrity_validation` PASSED
+  - `tests/test_dataset.py::test_dataset_loading_modes` PASSED
+  - `tests/test_dataset.py::test_dataset_shift_transform` PASSED
+  - `tests/test_features.py::test_feature_extractor_shapes` PASSED
+  - `tests/test_features.py::test_feature_extractor_invalid_layer` PASSED
+  - `tests/test_smoke.py::test_imports` PASSED
+  - `tests/test_smoke.py::test_torch_cpu_forward_pass` PASSED
+  - `tests/test_smoke.py::test_pipeline_smoke` PASSED
+  - `tests/test_splits.py::test_config_loading` PASSED
+  - `tests/test_splits.py::test_leak_free_split_generation` PASSED
+
+- **Command**: `scripts/make_splits.py --category bottle --mock`
+- **Result Output**:
+  - `num_train_normal`: 8
+  - `num_val_normal`: 2
+  - `num_test_normal`: 4
+  - `num_test_known`: 6 (`broken_large`: 3, `broken_small`: 3)
+  - `num_test_unknown`: 3 (`contamination`: 3)
+  - `integrity_hash`: `299b4efbb081bf99f5df73a91bc315c7a9d7ee79fecb8e5308d43779142553d6`
+- **Leakage check**: Disjoint sets verified across train, val, and test partitions.
