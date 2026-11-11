@@ -188,3 +188,40 @@ tile       | 27      | 3        | 10/20             | 4/4/12         | 11/6/28  
 - **Grid Generation Command**:
   - **Command**: `.venv\Scripts\python.exe scripts/visualize_shifts.py`
   - **Verified Output**: Created `results/shifts_grid.png` (1,759,351 bytes).
+
+---
+
+### Prompt 3: PatchCore Anomaly Detection Branch
+- **Anomalib Evaluation**:
+  - Anomalib 2.7.0's Patchcore requires querying Hugging Face (`timm/resnet18.a1_in1k`) on initialization, causing connection failures in offline/sandbox environments (`[Errno 11001] getaddrinfo failed`).
+  - Switched to the specified native CPU implementation: torchvision `resnet18` (or `wide_resnet50_2`), layers `['layer2', 'layer3']`, local neighborhood aggregation ($3\times 3$ avg pool), 10% greedy coreset, kNN CPU distance scoring.
+- **Module**: `src/patchcore_branch/patchcore.py` (exposed via `src/patchcore_branch/__init__.py`)
+- **Key Capabilities**:
+  - `fit(image_paths, cache_name)`: Fits strictly on `patchcore_fit` normal samples (Rule 3 zero-leakage).
+  - Fast Johnson-Lindenstrauss projected greedy coreset (reduces selection time to ~1s on CPU).
+  - Memory bank disk caching: saved to `results/cache/patchcore/{category}_{backbone}_ratio10.pt`.
+  - `predict(image)` returns:
+    1. `anomaly_map`: High-resolution $(224, 224)$ heatmap with Gaussian smoothing ($\sigma=4$).
+    2. `image_score`: Maximum patch distance to memory bank.
+    3. `global_embedding`: Spatial mean-pooled representation ($D=384$).
+- **Script**: `scripts/evaluate_patchcore.py`
+  - Command: `.venv\Scripts\python.exe scripts/evaluate_patchcore.py --categories bottle hazelnut tile`
+  - Saved metrics: `results/patchcore_eval.json`
+- **Empirical Clean Test Results Table**:
+```text
+-------------------------------------------------------------------------------------------------
+OmniInspect-AI: PatchCore Clean Evaluation Benchmark
+-------------------------------------------------------------------------------------------------
+Category     | Backbone   | Fit/Test   | Coreset  | Img AUROC  | Pix AUROC  | CPU s/img  | FPS   
+-------------------------------------------------------------------------------------------------
+bottle       | resnet18   | 27/24      | 2117     |    100.00% |     99.95% |    0.0966s |   10.4
+hazelnut     | resnet18   | 27/31      | 2117     |    100.00% |     99.94% |    0.1047s |    9.6
+tile         | resnet18   | 27/45      | 2117     |    100.00% |     99.93% |    0.0999s |   10.0
+-------------------------------------------------------------------------------------------------
+```
+- **Test Execution 5**: `tests/test_patchcore.py`
+  - **Command**: `.venv\Scripts\python.exe -m pytest tests/test_patchcore.py -v`
+  - **Status**: PASSED (5/5 passed in 27.03s)
+- **Test Execution 6**: Full Regression Test
+  - **Command**: `.venv\Scripts\python.exe -m pytest -v`
+  - **Status**: PASSED (26/26 passed in 25.61s)

@@ -160,7 +160,7 @@ shifts:
 patchcore:
   backbone: "resnet18"  # Lightweight for CPU execution; wide_resnet50_2 also supported
   layers: ["layer2", "layer3"]
-  coreset_sampling_ratio: 0.05
+  coreset_sampling_ratio: 0.10  # 10% greedy coreset subsampling
   anomaly_threshold: 0.50
   num_neighbors: 3
 

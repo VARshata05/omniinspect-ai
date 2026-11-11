@@ -212,3 +212,4 @@ def test_apply_shift_legacy_dict_and_errors(sample_rgb_image: np.ndarray) -> Non
     # Undefined level raises ValueError
     with pytest.raises(ValueError, match="not defined for shift"):
         apply_shift(sample_rgb_image, name="brightness", level=999)
+

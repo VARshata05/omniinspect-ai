@@ -434,3 +434,4 @@ def apply_shift(
         f"Available severity shifts: {list(severity_table.keys())}, "
         f"or scenario levels: {list(scenario_table.keys())}."
     )
+
