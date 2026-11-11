@@ -460,3 +460,44 @@ Constraints: Max Accepted Defect Rate <= 2.0%, Min Rejected Precision >= 90.0%
 - **Test Execution 14**: Full Regression Test
   - **Command**: `.venv\Scripts\python.exe -m pytest -v`
   - **Status**: PASSED (76/76 passed in 32.33s)
+
+---
+
+### Prompt 8: Experiment Runner & Figure Generator
+- **Modules**:
+  - `src/eval/runner.py`:
+    - `compute_bootstrap_metrics()`: Computes point estimates and 95% bootstrap confidence intervals ($B=500$ resamples over test images) for AUROC, False Positive Rate (FPR), and F1.
+    - `run_experiment_suite()`: Loops over categories, seeds, and the full shift grid (30 combinations). Saves all empirical results to CSV:
+      - `results/benchmark_metrics.csv` (240 rows per category: AUROC mean + 95% CI, FPR mean + 95% CI, F1 mean + 95% CI, Precision, Recall, Threshold).
+      - `results/risk_coverage.csv` (6000 rows: empirical risk vs coverage across methods and shift levels).
+      - `results/ablation.csv` (90 rows: Branch-Only vs Branch+Condition vs HistGBDT).
+  - `src/eval/plotting.py`:
+    - `generate_all_figures_and_tables()`: Generates publication figures strictly from the CSVs alone without retraining or model forward passes.
+    - (a) `results/figures/auroc_vs_severity.png`: 6-facet plot showing AUROC vs shift severity (levels 0 to 4) per method with 95% bootstrap CI bands.
+    - (b) `results/figures/fpr_vs_severity.png`: 6-facet plot showing False Positive Rate explosion on normal items under shift without condition adaptation.
+    - (c) `results/figures/risk_coverage_curves.png`: Risk-Coverage selective classification curves comparing clean and severe shifts.
+    - (d) `results/figures/ablation_condition_features.png`: Grouped bar chart demonstrating the benefit of condition features under severe shift.
+    - (e) `results/tables/benchmark_summary.md` and `results/tables/benchmark_summary.tex`: Publication-ready tables summarizing Clean and Severe Shift AUROC (with 95% CIs), F1, and FPR.
+- **Scripts**:
+  - `scripts/run_all.py`: Master experiment runner with `--categories`, `--seeds`, `--n_bootstraps`, `--figures_only`.
+  - `scripts/plot_figures.py`: Regenerator reading strictly from CSVs alone.
+- **Acceptance Criterion Verified**:
+  - Deleting all figure files and tables and running `scripts/plot_figures.py` (or `tests/test_experiment_runner.py::TestAcceptanceFigureRegeneration`) successfully regenerates all figures and tables strictly from the CSVs alone.
+- **Empirical Results (Bottle Benchmark Summary)**:
+| Method | Clean AUROC (95% CI) | Clean F1 | Clean FPR | Severe Shift AUROC (95% CI) | Severe F1 | Severe FPR |
+| --- | --- | --- | --- | --- | --- | --- |
+| YOLO-Only | 100.0 [100.0, 100.0] | 100.0% | 0.0% | 78.2 [70.9, 82.3] | 44.1% | 0.0% |
+| PatchCore-Only | 100.0 [100.0, 100.0] | 81.2% | 54.5% | 100.0 [100.0, 100.0] | 70.3% | 100.0% |
+| OR-Rule Fusion | 100.0 [100.0, 100.0] | 81.2% | 54.5% | 100.0 [100.0, 100.0] | 70.3% | 100.0% |
+| Max Z-Score | 100.0 [100.0, 100.0] | 100.0% | 0.0% | 100.0 [100.0, 100.0] | 62.0% | 0.0% |
+| Avg Z-Score | 100.0 [100.0, 100.0] | 100.0% | 0.0% | 100.0 [100.0, 100.0] | 42.2% | 0.0% |
+| LR (Branch Only) | 100.0 [100.0, 100.0] | 100.0% | 0.0% | 100.0 [100.0, 100.0] | 8.6% | 0.0% |
+| LR (Branch + Cond) | 100.0 [100.0, 100.0] | 100.0% | 0.0% | 100.0 [100.0, 100.0] | 28.6% | 0.0% |
+| HistGBDT (Branch + Cond) | 100.0 [100.0, 100.0] | 100.0% | 0.0% | 100.0 [100.0, 100.0] | 92.2% | 0.0% |
+
+- **Test Execution 15**: `tests/test_experiment_runner.py`
+  - **Command**: `.venv\Scripts\python.exe -m pytest tests/test_experiment_runner.py -v`
+  - **Status**: PASSED (3/3 passed in 8.68s)
+- **Test Execution 16**: Full Regression Test
+  - **Command**: `.venv\Scripts\python.exe -m pytest -v`
+  - **Status**: PASSED (79/79 passed in 33.78s)

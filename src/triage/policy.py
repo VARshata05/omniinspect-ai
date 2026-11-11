@@ -340,3 +340,4 @@ def compute_risk_coverage_curve(
         "risks": risks,
         "aurc": aurc,
     }
+

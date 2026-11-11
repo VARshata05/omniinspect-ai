@@ -275,3 +275,4 @@ class TestTriageMetrics:
         for cov, r in zip(rc["coverages"], rc["risks"]):
             assert 0.0 <= cov <= 1.0
             assert 0.0 <= r <= 1.0
+
