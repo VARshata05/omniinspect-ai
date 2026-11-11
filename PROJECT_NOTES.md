@@ -109,7 +109,7 @@ flowchart TD
 ### Test Execution 2: Full Dataset & Feature Extractor Suite
 - **Command**: `.venv\Scripts\python.exe -m pytest -v`
 - **Date**: 2026-11-11
-- **Status**: PASSED (10/10 tests in 12.15s)
+- **Status**: PASSED (12/12 tests in 10.90s)
 - **Log Summary**:
   - `tests/test_dataset.py::test_split_integrity_validation` PASSED
   - `tests/test_dataset.py::test_dataset_loading_modes` PASSED
@@ -120,7 +120,31 @@ flowchart TD
   - `tests/test_smoke.py::test_torch_cpu_forward_pass` PASSED
   - `tests/test_smoke.py::test_pipeline_smoke` PASSED
   - `tests/test_splits.py::test_config_loading` PASSED
-  - `tests/test_splits.py::test_leak_free_split_generation` PASSED
+  - `tests/test_splits.py::test_leak_free_split_generation_protocol` PASSED
+  - `tests/test_splits.py::test_yolo_dataset_structure_and_yaml` PASSED
+  - `tests/test_splits.py::test_mask_to_yolo_boxes_conversion` PASSED
+
+### Split Generation & YOLO Dataset Build (Prompt 1)
+- **Command**: `.venv\Scripts\python.exe scripts/make_splits.py --categories bottle hazelnut tile`
+- **Protocol**:
+  - `patchcore_fit`: 90% of train/good
+  - `normal_val`: 10% of train/good
+  - `yolo_train`: 5 defect images per KNOWN defect type + 20 train/good background
+  - `val/test`: 30/70 split of remaining defect images and test/good images
+  - YOLO boxes: Ground-truth masks converted to normalized bounding boxes via connected components (area threshold $\ge 10$ px). Background images assigned empty label files.
+- **Empirical Image Counts Table**:
+```text
+----------------------------------------------------------------------------------------------
+OmniInspect-AI Dataset Split Counts Table
+----------------------------------------------------------------------------------------------
+Category   | PC Fit  | Norm Val | YOLO Train (D/Bg) | Val (G/Kn/Un)  | Test (G/Kn/Un) | Total 
+----------------------------------------------------------------------------------------------
+bottle     | 27      | 3        | 10/20             | 4/4/3          | 11/6/7         | 75    
+hazelnut   | 27      | 3        | 10/20             | 4/4/6          | 11/6/14        | 85    
+tile       | 27      | 3        | 10/20             | 4/4/12         | 11/6/28        | 105   
+----------------------------------------------------------------------------------------------
+```
+
 
 - **Command**: `scripts/make_splits.py --category bottle --mock`
 - **Result Output**:

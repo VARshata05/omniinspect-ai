@@ -19,14 +19,14 @@ def test_split_integrity_validation():
 
     # Tamper with the split
     tampered = dict(data)
-    tampered["train_normal"] = tampered["train_normal"][:-1]
+    tampered["patchcore_fit"] = tampered["patchcore_fit"][:-1]
     assert verify_split_integrity(tampered) is False
 
 
 def test_dataset_loading_modes():
-    """Verify that train, val, and test partitions load with expected shapes and types."""
-    # 1. Train normal partition
-    train_ds = MVTecSplitDataset(category="bottle", split_type="train", image_size=(128, 128))
+    """Verify that patchcore_fit, val, and test partitions load with expected shapes and types."""
+    # 1. PatchCore fit partition (normal training)
+    train_ds = MVTecSplitDataset(category="bottle", split_type="patchcore_fit", image_size=(128, 128))
     assert len(train_ds) > 0
     item = train_ds[0]
     assert "image" in item
@@ -36,13 +36,17 @@ def test_dataset_loading_modes():
     assert item["image"].shape == (3, 128, 128)
     assert isinstance(item["image"], torch.Tensor)
 
-    # 2. Test all partition
-    test_ds = MVTecSplitDataset(category="bottle", split_type="test_all", image_size=(128, 128))
-    assert len(test_ds) > len(train_ds) // 2
+    # 2. Test partition
+    test_ds = MVTecSplitDataset(category="bottle", split_type="test", image_size=(128, 128))
+    assert len(test_ds) > 0
 
-    # Check that labels and novelty types exist
+    # Check that both normal and defect samples exist in test
     labels = {test_ds[i]["label"] for i in range(len(test_ds))}
     assert 0 in labels and 1 in labels
+
+    # 3. YOLO Train partition
+    yolo_ds = MVTecSplitDataset(category="bottle", split_type="yolo_train", image_size=(128, 128))
+    assert len(yolo_ds) > 0
 
 
 def test_dataset_shift_transform():
@@ -55,10 +59,10 @@ def test_dataset_shift_transform():
             "color_temp_kelvin": 6500.0,
         }
     }
-    ds_clean = MVTecSplitDataset(category="bottle", split_type="train", shift_name="clean", image_size=(64, 64))
+    ds_clean = MVTecSplitDataset(category="bottle", split_type="patchcore_fit", shift_name="clean", image_size=(64, 64))
     ds_shifted = MVTecSplitDataset(
         category="bottle",
-        split_type="train",
+        split_type="patchcore_fit",
         shift_name="mild_dim",
         shift_config=shift_config,
         image_size=(64, 64),
