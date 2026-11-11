@@ -162,3 +162,4 @@ def test_patchcore_evaluate_clean_bottle() -> None:
     assert metrics["image_auroc"] >= 0.95, f"Clean image AUROC too low: {metrics['image_auroc'] * 100:.2f}%"
     assert metrics["pixel_auroc"] >= 0.90, f"Clean pixel AUROC too low: {metrics['pixel_auroc'] * 100:.2f}%"
     assert metrics["seconds_per_image"] < 0.50, f"CPU latency too high: {metrics['seconds_per_image']:.4f}s"
+

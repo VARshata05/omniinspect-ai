@@ -371,3 +371,4 @@ class PatchCore:
             "seconds_per_image": seconds_per_image,
             "num_test_samples": len(test_items),
         }
+

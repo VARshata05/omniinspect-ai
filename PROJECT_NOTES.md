@@ -277,3 +277,60 @@ cool_lighting      |      25.48%  |        23.06%   |      0.064s  |   15.6
 - **Test Execution 8**: Full Regression Test
   - **Command**: `.venv\Scripts\python.exe -m pytest -v`
   - **Status**: PASSED (29/29 passed in 36.48s)
+
+---
+
+### Prompt 5: Feature Table
+- **Modules**:
+  - `src/feature_table/row_extractor.py` — pure feature extraction functions (no I/O)
+  - `src/feature_table/__init__.py` — re-exports
+- **Script**: `scripts/build_feature_table.py`
+  - Command: `.venv\Scripts\python.exe scripts/build_feature_table.py --categories bottle hazelnut tile`
+  - Output: `results/feature_table.parquet` (Snappy-compressed, 25 columns)
+  - Rerun-safe: row-level cache in `results/cache/feature_table/{category}/`, keyed by SHA-256 of `category|image_id|shift_name|level`
+- **Shift grid**: 6 shift functions × 5 levels (0–4) = **30 (shift, level) combinations per image**
+- **Images per category evaluated**: val + test splits (e.g. bottle: 11 val + 24 test = 35)
+- **Row count formula**: `(val_count + test_count) × 30`
+- **25 columns**:
+
+| Group | Columns |
+|---|---|
+| Metadata (9) | `image_id`, `split`, `category`, `seed`, `label`, `defect_type`, `novelty`, `shift_name`, `shift_level` |
+| Condition (5) | `cond_mean_brightness`, `cond_contrast`, `cond_blur_laplacian_var`, `cond_lr_brightness_diff`, `cond_tb_brightness_diff` |
+| YOLO (4) | `yolo_max_conf`, `yolo_num_boxes`, `yolo_total_box_area`, `yolo_top_class` |
+| PatchCore (4) | `pc_score_raw`, `pc_score_zscore`, `pc_map_area_above_thr`, `pc_knn_dist_to_normal` |
+| Agreement (3) | `agree_iou`, `agree_yolo_in_map`, `agree_map_in_yolo` |
+
+- **Key design decisions**:
+  - `pc_score_zscore`: z-scored using `normal_val` image scores (mean=0.1351, std=0.0025 for bottle) — calibrated per category
+  - `pc_map_area_above_thr`: fraction of anomaly map pixels above 95th-percentile of `normal_val` scores
+  - `pc_knn_dist_to_normal`: mean L2 distance of global embedding to k=5 nearest `normal_val` embeddings
+  - `agree_iou`: IoU between YOLO box union mask and binarised PatchCore anomaly map
+  - `yolo_top_class`: class name strings from Ultralytics mapped to sorted integer indices
+- **Empirical bottle results** (CPU i5-8265U, bottle only):
+```text
+======================================================================
+OmniInspect-AI Feature Table Summary
+======================================================================
+Output : results/feature_table.parquet
+Total rows : 1050
+Columns    : 25
+
+Category       Split        Rows
+--------------------------------
+bottle         test          720
+bottle         val           330
+
+Row-count verification:
+  bottle : expected 1050, got 1050  [OK]
+✓ All row counts match.
+
+Timing: 188.7s for 1050 rows (0 cached) = 0.18s/row
+```
+- **normal_val calibration stats (bottle)**: mean=0.1351, std=0.0025
+- **Test Execution 9**: `tests/test_feature_table.py`
+  - **Command**: `.venv\Scripts\python.exe -m pytest tests/test_feature_table.py -v`
+  - **Status**: PASSED (28/29 passed, 1 skipped [parquet not yet built]; after build: 29/29)
+- **Test Execution 10**: Full Regression Test
+  - **Command**: `.venv\Scripts\python.exe -m pytest -v`
+  - **Status**: PASSED (58/58 passed in 49.84s)
