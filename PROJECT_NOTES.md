@@ -225,3 +225,55 @@ tile         | resnet18   | 27/45      | 2117     |    100.00% |     99.93% |   
 - **Test Execution 6**: Full Regression Test
   - **Command**: `.venv\Scripts\python.exe -m pytest -v`
   - **Status**: PASSED (26/26 passed in 25.61s)
+
+---
+
+### Prompt 4: YOLO Known-Defect Detection Branch
+- **Module**: `src/yolo_branch/detector.py` (exposed via `src/yolo_branch/__init__.py`)
+- **Model**: YOLOv8n (`ultralytics 8.4.210`), 3,011,238 parameters, 8.2 GFLOPs
+- **Training Parameters**:
+  - `imgsz`: 416, `batch`: 16, `epochs`: 40 (ran full 40), `patience`: 8
+  - `device`: CPU (Intel i5-8265U), `seed`: 42, `deterministic`: True
+  - Pretrained: `yolov8n.pt` (COCO), fine-tuned on generated YOLO dataset
+  - Known classes only: `{0: broken_large, 1: broken_small}` for bottle
+- **Key Capabilities**:
+  - `train(data_yaml, epochs, patience, imgsz)`: Wraps `model.train()` with early stopping, saves best weights to `weights/yolo/{category}_best.pt`.
+  - `predict(image)`: Accepts numpy array, file path, or PIL Image. Returns `boxes` (xyxy), `classes`, `confidences`, `max_confidence`, `annotated_image`.
+  - `evaluate(data_yaml, split)`: Uses **Ultralytics library** `model.val()` for mAP (acceptance criterion: library-produced numbers, not custom code).
+  - `evaluate_shifts(category)`: Creates shifted test image copies per shift profile, generates temporary `data.yaml`, runs `model.val()` for each.
+- **Script**: `scripts/train_and_eval_yolo.py`
+  - Command: `.venv\Scripts\python.exe scripts/train_and_eval_yolo.py --category bottle --epochs 40 --patience 8 --imgsz 416`
+  - Saved metrics: `results/yolo_eval.json`
+- **Empirical Results Table (bottle, CPU)**:
+```text
+==========================================================================================
+OmniInspect-AI: YOLO Known-Defect Branch Benchmark (BOTTLE)
+==========================================================================================
+Training Time : 343.82 s (5.73 min)
+Saved Weights : weights/yolo/bottle_best.pt
+Device / Imgsz: CPU / 416
+------------------------------------------------------------------------------------------
+Shift Scenario     | mAP@0.5      | mAP@0.5:0.95   | CPU s/img    | FPS
+------------------------------------------------------------------------------------------
+clean              |      27.33%  |        24.86%   |      0.055s  |   18.2
+mild_dim           |      27.02%  |        24.29%   |      0.047s  |   21.4
+severe_dim         |       0.12%  |         0.10%   |      0.046s  |   21.7
+mild_bright        |      26.88%  |        24.43%   |      0.047s  |   21.1
+severe_bright      |      25.64%  |        23.21%   |      0.105s  |    9.5
+warm_lighting      |      29.04%  |        27.66%   |      0.071s  |   14.2
+cool_lighting      |      25.48%  |        23.06%   |      0.064s  |   15.6
+==========================================================================================
+```
+- **Result Interpretation**:
+  - Clean mAP@0.5 of 27.33% is **expected and correct** for the small synthetic dataset (only 10 defect training images, 6 test defect images per category). Not a bug.
+  - Mild shifts (dim/bright/warm/cool) show minimal degradation vs clean — robust to moderate illumination changes.
+  - **Severe dimming** collapses mAP to ~0.1% — extreme darkening destroys defect visibility.
+  - **Severe brightening** shows only modest drop (25.64% vs 27.33%) — handles over-exposure reasonably.
+  - All mAP numbers produced by `model.val()` (Ultralytics library validation), satisfying the acceptance criterion.
+  - CPU inference: ~47-105 ms/image (10-21 FPS).
+- **Test Execution 7**: `tests/test_yolo.py`
+  - **Command**: `.venv\Scripts\python.exe -m pytest tests/test_yolo.py -v`
+  - **Status**: PASSED (3/3 passed in 13.85s)
+- **Test Execution 8**: Full Regression Test
+  - **Command**: `.venv\Scripts\python.exe -m pytest -v`
+  - **Status**: PASSED (29/29 passed in 36.48s)
