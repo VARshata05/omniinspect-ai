@@ -16,9 +16,9 @@ __pycache__/
 .coverage.*
 htmlcov/
 
-# Datasets (Ignored)
-data/
-!data/.gitkeep
+# Datasets (Root folder only, preserve src/data)
+/data/
+!/data/.gitkeep
 
 # Model Weights & Checkpoints (Ignored)
 *.pt
