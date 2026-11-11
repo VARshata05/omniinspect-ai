@@ -27,3 +27,4 @@ def test_feature_extractor_invalid_layer():
     """Verify that specifying a non-existent layer raises AttributeError."""
     with pytest.raises(AttributeError):
         _ = PatchFeatureExtractor(backbone_name="resnet18", layers=["non_existent_layer"])
+

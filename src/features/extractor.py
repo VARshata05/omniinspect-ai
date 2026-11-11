@@ -104,3 +104,4 @@ class PatchFeatureExtractor(nn.Module):
         patch_embeddings = pooled.permute(0, 2, 3, 1).reshape(b, hp * wp, d)
 
         return patch_embeddings, (hp, wp)
+
