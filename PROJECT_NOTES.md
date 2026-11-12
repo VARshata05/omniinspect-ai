@@ -501,3 +501,34 @@ Constraints: Max Accepted Defect Rate <= 2.0%, Min Rejected Precision >= 90.0%
 - **Test Execution 16**: Full Regression Test
   - **Command**: `.venv\Scripts\python.exe -m pytest -v`
   - **Status**: PASSED (79/79 passed in 33.78s)
+
+---
+
+### Prompt 9: Streamlit App (Visual Inspection Dashboard)
+- **Modules**:
+  - `src/app/inspector.py`:
+    - `InspectionPipeline`: Complete inference coordinator loading pre-trained YOLO (`weights/yolo/bottle_best.pt`) and pre-computed PatchCore memory banks (`results/cache/patchcore/bottle_resnet18_ratio10.pt`) strictly from disk without retraining.
+    - Computes real-time YOLO bounding boxes, PatchCore anomaly localization heatmaps, environmental condition telemetry (brightness, contrast, blur, manifold embedding distance), multimodal condition-aware fusion, and 3-way triage (ACCEPT / REJECT / REVIEW) with transparent, plain-language rationale.
+    - `update_rolling_decision_history`: Manages rolling FIFO inspection window of size $N$, calculating rolling defect rate and alert trigger.
+  - `src/app/app.py`:
+    - Full-featured Streamlit UI (`streamlit run src/app/app.py`):
+      - **Image Ingestion**: Preset catalog samples with shift simulation toggles (nominal clean, shift level 4 darkening, shift level 3 uneven illumination, shift level 2 blur), file upload (`st.file_uploader`), and webcam input (`st.camera_input`).
+      - **Interactive Sidebar**: Triage thresholds ($t_{\text{low}}$, $t_{\text{high}}$, condition manifold cutoff $\tau_{\text{emb}}$), rolling window size $N$, and defect-rate alert threshold $\alpha$.
+      - **Warning Banner**: Prominent warning banner displayed when rolling defect rate exceeds the alert threshold.
+      - **Visual Overlays**: 3-column layout displaying (1) Original image with YOLO detection boxes, (2) PatchCore Jet heatmap blend, and (3) Environmental condition telemetry meters.
+      - **Triage Result Card**: Large status badges (`ACCEPT` green, `REJECT` red, `REVIEW` amber) with confidence and human-readable plain-language explanation of the decision.
+  - `src/app/__init__.py`: Clean exports of `InspectionPipeline`, `InspectionResult`, and `update_rolling_decision_history`.
+- **Tests**:
+  - `tests/test_app.py`:
+    - `TestAcceptanceCleanVsDarkened`: Verifies Prompt 9 acceptance criterion: clean image yields ACCEPT with nominal condition telemetry, while darkened version of the identical sample yields REVIEW with decision explanation explicitly noting severe under-illumination / darkening.
+    - `TestAppPipelineAndAlerts`: Validates defective item rejection, rolling window alert banner triggering, and arbitrary image contract.
+- **Acceptance Criterion Verified**:
+  - `tests/test_app.py::TestAcceptanceCleanVsDarkened::test_clean_and_darkened_same_item_decision_reflection` passed.
+  - Decision text explicitly reflects the optical degradation: Clean sample accepted (`ACCEPT: Nominal optical conditions and defect score below accept threshold`), while darkened sample (factor 0.25) redirected to `REVIEW` (`Flagged for Human Review: Severe under-illumination / darkening detected (mean brightness 0.127 < 0.250). In addition, embedding manifold distance 0.642 exceeds threshold 0.065`).
+- **Test Execution 17**: `tests/test_app.py`
+  - **Command**: `.venv\Scripts\python.exe -m pytest tests/test_app.py -v`
+  - **Status**: PASSED (4/4 passed in 13.61s)
+- **Test Execution 18**: Full Regression Test
+  - **Command**: `.venv\Scripts\python.exe -m pytest -v`
+  - **Status**: PASSED (83/83 passed in 45.93s)
+
