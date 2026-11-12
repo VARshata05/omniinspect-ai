@@ -567,4 +567,31 @@ Constraints: Max Accepted Defect Rate <= 2.0%, Min Rejected Precision >= 90.0%
   - **Command**: `.venv\Scripts\python.exe -m pytest -v`
   - **Status**: PASSED (91/91 passed in 66.95s)
 
+---
+
+### Prompt 11: Documentation and Reproducibility
+- **Documentation**:
+  - `README.md`:
+    - Full clean-machine step-by-step reproduction instructions covering environment setup, MVTec dataset structure, split generation, PatchCore fitting, YOLO fine-tuning, feature extraction, fusion evaluation, triage calibration, benchmark runner, Streamlit app, and OpenCV live demo.
+    - Configuration documentation explaining all parameters in `configs/config.yaml` (system seed, defect partitioning, parametric shift severities, PatchCore hyperparameters, triage risk bounds).
+    - Expected execution runtimes on CPU hardware for all operational steps.
+    - Known limitations (CPU latency tradeoffs, coreset memory scaling, synthetic bounding box approximations from ground truth masks).
+    - Dataset license attribution (MVTec AD CC BY-NC-SA 4.0) and BibTeX citations (PatchCore, YOLOv8, MVTec AD, Selective Classification).
+- **Automated Summary Generation**:
+  - `src/eval/summary.py` & `scripts/generate_summary_md.py`:
+    - Reads empirical CSVs strictly (`results/benchmark_metrics.csv`, `results/ablation.csv`, `results/latency_benchmark.csv`, `results/risk_coverage.csv`) to generate `results/summary.md`.
+    - Synthesizes hardware profile, clean vs shifted performance table with 95% bootstrap CIs, condition feature ablation table, CPU latency profile, and triage safety metrics.
+- **Tests**:
+  - `tests/test_summary.py`: Verifies automatic generation of `results/summary.md` and required markdown sections.
+- **Test Suite Execution**:
+  - All 92 tests passing across the entire repository.
+  - Exactly **0 skipped tests** (all tests executed and verified).
+- **Test Execution 21**: `tests/test_summary.py`
+  - **Command**: `.venv\Scripts\python.exe -m pytest tests/test_summary.py -v`
+  - **Status**: PASSED (1/1 passed in 10.29s)
+- **Test Execution 22**: Full Regression Test
+  - **Command**: `.venv\Scripts\python.exe -m pytest -v`
+  - **Status**: PASSED (92/92 passed, 0 skipped in 38.25s)
+
+
 
