@@ -12,6 +12,7 @@ __pycache__/
 
 # Pytest & Coverage
 .pytest_cache/
+pytest-cache-files*
 .coverage
 .coverage.*
 htmlcov/
