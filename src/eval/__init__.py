@@ -1,5 +1,11 @@
 """Evaluation and experiment runner module for OmniInspect-AI."""
 
+from src.eval.latency import (
+    benchmark_pipeline_latency,
+    get_cpu_info,
+    get_model_file_sizes,
+    save_latency_results,
+)
 from src.eval.plotting import (
     generate_all_figures_and_tables,
     generate_results_tables,
@@ -19,4 +25,8 @@ __all__ = [
     "plot_ablation_bar_chart",
     "generate_results_tables",
     "generate_all_figures_and_tables",
+    "get_cpu_info",
+    "get_model_file_sizes",
+    "benchmark_pipeline_latency",
+    "save_latency_results",
 ]
