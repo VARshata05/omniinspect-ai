@@ -141,6 +141,10 @@ flowchart TD
   - `val/test`: 30/70 split of remaining defect images and test/good images
   - YOLO boxes: Ground-truth masks converted to normalized bounding boxes via connected components (area threshold $\ge 10$ px). Background images assigned empty label files.
 - **Empirical Image Counts Table**:
+
+> [!WARNING]
+> **Notice: Table from placeholder data (not real results).** Generated during initial offline mock development.
+
 ```text
 ----------------------------------------------------------------------------------------------
 OmniInspect-AI Dataset Split Counts Table
@@ -208,6 +212,10 @@ tile       | 27      | 3        | 10/20             | 4/4/12         | 11/6/28  
   - Command: `.venv\Scripts\python.exe scripts/evaluate_patchcore.py --categories bottle hazelnut tile`
   - Saved metrics: `results/patchcore_eval.json`
 - **Empirical Clean Test Results Table**:
+
+> [!WARNING]
+> **Notice: Table from placeholder data (not real results).** Generated during initial offline mock development.
+
 ```text
 -------------------------------------------------------------------------------------------------
 OmniInspect-AI: PatchCore Clean Evaluation Benchmark
@@ -245,6 +253,10 @@ tile         | resnet18   | 27/45      | 2117     |    100.00% |     99.93% |   
   - Command: `.venv\Scripts\python.exe scripts/train_and_eval_yolo.py --category bottle --epochs 40 --patience 8 --imgsz 416`
   - Saved metrics: `results/yolo_eval.json`
 - **Empirical Results Table (bottle, CPU)**:
+
+> [!WARNING]
+> **Notice: Table from placeholder data (not real results).** Generated during initial offline mock development.
+
 ```text
 ==========================================================================================
 OmniInspect-AI: YOLO Known-Defect Branch Benchmark (BOTTLE)
@@ -308,6 +320,10 @@ cool_lighting      |      25.48%  |        23.06%   |      0.064s  |   15.6
   - `agree_iou`: IoU between YOLO box union mask and binarised PatchCore anomaly map
   - `yolo_top_class`: class name strings from Ultralytics mapped to sorted integer indices
 - **Empirical bottle results** (CPU i5-8265U, bottle only):
+
+> [!WARNING]
+> **Notice: Table from placeholder data (not real results).** Generated during initial offline mock development.
+
 ```text
 ======================================================================
 OmniInspect-AI Feature Table Summary
@@ -358,6 +374,10 @@ Timing: 188.7s for 1050 rows (0 cached) = 0.18s/row
   - Evaluation executed strictly on held-out `test` rows (`split == 'test'`).
   - Acceptance assertion `assert train_images.isdisjoint(test_images)` and row-index disjointness explicitly validated by test suite.
 - **Empirical Results (Bottle Benchmark)**:
+
+> [!WARNING]
+> **Notice: Table from placeholder data (not real results).** Generated during initial offline mock development.
+
 ```text
 ================================================================================
 OmniInspect-AI: Multimodal Fusion Benchmark (BOTTLE)
@@ -418,6 +438,10 @@ OmniInspect-AI: Multimodal Fusion Benchmark (BOTTLE)
 - **Acceptance Criterion Guarantee**:
   - Setting review rate to 0 (`enable_review=False`) collapses decisions to binary thresholding at operating point $\tau$, reproducing Prompt 6 decisions with 100% agreement (`test_review_rate_zero_matches_prompt_6_decisions` PASSED across all 8 methods).
 - **Empirical Results (Bottle Benchmark)**:
+
+> [!WARNING]
+> **Notice: Table from placeholder data (not real results).** Generated during initial offline mock development.
+
 ```text
 ==========================================================================================
 OmniInspect-AI: 3-Way Triage & Risk-Coverage Benchmark (BOTTLE)
@@ -484,6 +508,10 @@ Constraints: Max Accepted Defect Rate <= 2.0%, Min Rejected Precision >= 90.0%
 - **Acceptance Criterion Verified**:
   - Deleting all figure files and tables and running `scripts/plot_figures.py` (or `tests/test_experiment_runner.py::TestAcceptanceFigureRegeneration`) successfully regenerates all figures and tables strictly from the CSVs alone.
 - **Empirical Results (Bottle Benchmark Summary)**:
+
+> [!WARNING]
+> **Notice: Table from placeholder data (not real results).** Generated during initial offline mock development.
+
 | Method | Clean AUROC (95% CI) | Clean F1 | Clean FPR | Severe Shift AUROC (95% CI) | Severe F1 | Severe FPR |
 | --- | --- | --- | --- | --- | --- | --- |
 | YOLO-Only | 100.0 [100.0, 100.0] | 100.0% | 0.0% | 78.2 [70.9, 82.3] | 44.1% | 0.0% |
@@ -542,6 +570,8 @@ Constraints: Max Accepted Defect Rate <= 2.0%, Min Rejected Precision >= 90.0%
     - `benchmark_pipeline_latency()`: Conducts warmup runs followed by $N$ timed repetitions, computing median, 95th percentile, mean, and standard deviation latency per pipeline branch, alongside honest throughput (FPS).
     - `save_latency_results()`: Saves structured CSV to `results/latency_benchmark.csv` and a clean Markdown table to `results/tables/latency_summary.md`.
   - `scripts/benchmark_latency.py`:
+    > [!WARNING]
+    > **Notice: Latency values below from placeholder data (not real results).** Generated during initial offline mock development.
     - Command-line benchmark profiling host CPU (`Intel64 Family 6 Model 142 Stepping 12, GenuineIntel`), disk footprint (YOLO: 6.17 MB, PatchCore: 3.10 MB, Total: 9.28 MB), and measured branch latencies across 30 runs:
       - YOLO Known Defect: 64.12 ms median (95th pct: 67.16 ms, 15.6 FPS)
       - PatchCore Anomaly: 78.24 ms median (95th pct: 82.91 ms, 12.8 FPS)

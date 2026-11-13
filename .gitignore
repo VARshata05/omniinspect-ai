@@ -40,6 +40,8 @@ runs/
 cache/
 features_cache/
 .cache/
+*_backup/
+old_mock_run/
 
 # Experiment outputs / logs (keep directory structure)
 results/*

@@ -57,7 +57,7 @@ def main() -> None:
         "--n_bootstraps",
         type=int,
         default=500,
-        help="Number of bootstrap resamples for 95% confidence intervals (default: 500).",
+        help="Number of bootstrap resamples for 95%% confidence intervals (default: 500).",
     )
     parser.add_argument(
         "--figures_only",

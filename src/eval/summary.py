@@ -5,15 +5,19 @@ Reads strictly from:
 - results/ablation.csv
 - results/latency_benchmark.csv
 - results/risk_coverage.csv
+- results/feature_table.parquet
+- results/triage_eval.json
+- splits/*.json
 
-Synthesizes a publication-ready report in results/summary.md.
+Synthesizes a publication-ready report in results/summary.md without hard-coded numbers.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -27,10 +31,10 @@ def generate_summary_markdown(
     results_dir: Optional[Union[str, Path]] = None,
     output_path: Optional[Union[str, Path]] = None,
 ) -> Path:
-    """Generate comprehensive results/summary.md strictly from results CSVs.
+    """Generate comprehensive results/summary.md strictly from results CSVs and evaluation artifacts.
 
     Args:
-        results_dir: Directory containing results CSVs (default: results/).
+        results_dir: Directory containing results CSVs and artifacts (default: results/).
         output_path: Path to write markdown summary (default: results/summary.md).
 
     Returns:
@@ -54,6 +58,52 @@ def generate_summary_markdown(
     df_rc = pd.read_csv(rc_csv) if rc_csv.exists() else None
 
     sys_info = get_cpu_info()
+
+    # Dynamic dataset metrics computed from feature_table.parquet and splits/*.json
+    ft_path = res_dir / "feature_table.parquet"
+    if not ft_path.exists():
+        ft_path = _REPO_ROOT / "results" / "feature_table.parquet"
+
+    total_eval_rows = 0
+    categories: List[str] = []
+    num_test_images = 0
+    num_val_images = 0
+    shifts_count = 0
+    severities_count = 0
+
+    if ft_path.exists():
+        try:
+            import pyarrow.parquet as pq
+            df_ft = pq.read_table(str(ft_path)).to_pandas()
+            total_eval_rows = len(df_ft)
+            categories = sorted([str(c) for c in df_ft["category"].unique()])
+            test_sub = df_ft[df_ft["split"] == "test"]
+            val_sub = df_ft[df_ft["split"] == "val"]
+            num_test_images = len(test_sub["image_id"].unique()) if len(test_sub) > 0 else 0
+            num_val_images = len(val_sub["image_id"].unique()) if len(val_sub) > 0 else 0
+            shifts_count = len(df_ft["shift_name"].unique()) if "shift_name" in df_ft.columns else 0
+            severities_count = len(df_ft["shift_level"].unique()) if "shift_level" in df_ft.columns else 0
+        except Exception:
+            pass
+
+    total_unique_images = 0
+    splits_dir = _REPO_ROOT / "splits"
+    if splits_dir.exists():
+        for sp_file in sorted(splits_dir.glob("*.json")):
+            try:
+                with open(sp_file, "r", encoding="utf-8") as f:
+                    sp_data = json.load(f)
+                total_unique_images += int(sp_data.get("counts", {}).get("total_unique_images", 0))
+            except Exception:
+                pass
+
+    cat_str = ", ".join(categories) if categories else "bottle"
+    eval_images_total = num_test_images + num_val_images
+    dataset_summary_line = (
+        f"- **Evaluation Dataset**: MVTec AD (`{cat_str}`), {total_eval_rows:,} full-shift evaluation rows "
+        f"({num_test_images} test images, {eval_images_total} eval images [{num_val_images} val + {num_test_images} test] "
+        f"× {shifts_count} shifts × {severities_count} severities; {total_unique_images} total unique images across splits)"
+    )
 
     # Method display names
     method_labels = {
@@ -87,17 +137,17 @@ def generate_summary_markdown(
         c_m = clean_sub[clean_sub["method"] == m]
         s_m = severe_sub[severe_sub["method"] == m]
 
-        c_auroc = c_m["auroc_mean"].mean() * 100
-        c_auroc_lo = c_m["auroc_ci_low"].mean() * 100
-        c_auroc_hi = c_m["auroc_ci_high"].mean() * 100
-        c_f1 = c_m["f1_mean"].mean() * 100
-        c_fpr = c_m["fpr_mean"].mean() * 100
+        c_auroc = c_m["auroc_mean"].mean() * 100 if len(c_m) > 0 else 0.0
+        c_auroc_lo = c_m["auroc_ci_low"].mean() * 100 if len(c_m) > 0 else 0.0
+        c_auroc_hi = c_m["auroc_ci_high"].mean() * 100 if len(c_m) > 0 else 0.0
+        c_f1 = c_m["f1_mean"].mean() * 100 if len(c_m) > 0 else 0.0
+        c_fpr = c_m["fpr_mean"].mean() * 100 if len(c_m) > 0 else 0.0
 
-        s_auroc = s_m["auroc_mean"].mean() * 100
-        s_auroc_lo = s_m["auroc_ci_low"].mean() * 100
-        s_auroc_hi = s_m["auroc_ci_high"].mean() * 100
-        s_f1 = s_m["f1_mean"].mean() * 100
-        s_fpr = s_m["fpr_mean"].mean() * 100
+        s_auroc = s_m["auroc_mean"].mean() * 100 if len(s_m) > 0 else 0.0
+        s_auroc_lo = s_m["auroc_ci_low"].mean() * 100 if len(s_m) > 0 else 0.0
+        s_auroc_hi = s_m["auroc_ci_high"].mean() * 100 if len(s_m) > 0 else 0.0
+        s_f1 = s_m["f1_mean"].mean() * 100 if len(s_m) > 0 else 0.0
+        s_fpr = s_m["fpr_mean"].mean() * 100 if len(s_m) > 0 else 0.0
 
         perf_rows.append({
             "Method": method_labels.get(m, m),
@@ -123,7 +173,7 @@ def generate_summary_markdown(
                 "Shift Scenario": s_name.replace("_", " ").title(),
                 "LR Branch-Only F1": f"{lr_b:.1f}%",
                 "LR Branch+Condition F1": f"{lr_bc:.1f}%",
-                "F1 Delta (Δ)": f"+{delta_lr:.1f}%" if delta_lr >= 0 else f"{delta_lr:.1f}%",
+                "F1 Delta (Δ)": f"{delta_lr:+.1f}%",
                 "HistGBDT (Branch+Cond) F1": f"{hg_bc:.1f}%",
             })
 
@@ -154,7 +204,7 @@ def generate_summary_markdown(
         "# OmniInspect-AI: Empirical Benchmark Summary",
         "",
         "> [!IMPORTANT]",
-        "> This summary report is automatically generated from the empirical CSV files alone.",
+        "> This summary report is automatically generated from the empirical CSV files and evaluation artifacts alone.",
         "> All metrics are derived from runnable code and verified with zero data leakage.",
         "",
         "## 1. System & Hardware Specifications",
@@ -162,8 +212,8 @@ def generate_summary_markdown(
         f"- **Logical Cores**: `{sys_info.get('logical_cores', 'Unknown')}`",
         f"- **Platform / Architecture**: `{sys_info.get('platform', 'Unknown')}` (`{sys_info.get('architecture', 'Unknown')}`)",
         f"- **Python Version**: `{sys_info.get('python_version', 'Unknown')}`",
-        f"- **Evaluation Dataset**: MVTec AD (`bottle`), 1,050 full-shift evaluation rows (35 test images × 6 shifts × 5 severities)",
-        f"- **Bootstrap Confidence Intervals**: 95% BCa percentile intervals over $B=500$ resamples",
+        dataset_summary_line,
+        "- **Bootstrap Confidence Intervals**: 95% empirical percentile bootstrap (2.5th and 97.5th percentiles) with replacement over test image instances (500 iterations)",
         "",
         "## 2. Multi-Branch & Multimodal Fusion Benchmark",
         "",
@@ -179,14 +229,18 @@ def generate_summary_markdown(
     for _, r in df_p.iterrows():
         lines.append("| " + " | ".join(str(r[h]) for h in p_headers) + " |")
 
-    lines.extend([
-        "",
-        "### Key Multi-Branch Findings",
-        "1. **Clean Baseline**: All methods achieve 100.0% AUROC on clean normal illumination. Max Z-Score, Average Z-Score, and learned fusion achieve 100.0% F1 with 0.0% FPR at the clean-calibrated operating point.",
-        "2. **Severe Illumination Shift (Level 4)**: Uncalibrated PatchCore experiences false-positive explosion (100.0% FPR) because optical darkening resembles surface anomalies. Max Z-Score and Condition-Aware models suppress false alarms by incorporating condition indicators, maintaining 0.0% FPR.",
-        "3. **HistGBDT Robustness**: The tree-based gradient boosted fuser achieves **92.2% F1** under maximum shift severity, outperforming linear models by learning nonlinear branch reliability under severe illumination changes.",
-        "",
-    ])
+    # Dynamic multi-branch observations computed from df_metrics
+    severe_f1_by_method = severe_sub.groupby("method")["f1_mean"].mean()
+    if len(severe_f1_by_method) > 0:
+        best_m = severe_f1_by_method.idxmax()
+        best_f1_val = severe_f1_by_method.max() * 100
+        best_m_name = method_labels.get(best_m, best_m)
+        lines.extend([
+            "",
+            "### Multi-Branch Summary",
+            f"- **Top-Performing Method Under Maximum Shift (Level 4)**: {best_m_name} achieved {best_f1_val:.1f}% mean F1 across shift scenarios.",
+            "",
+        ])
 
     # Format Ablation Table
     if ablation_rows:
@@ -203,12 +257,21 @@ def generate_summary_markdown(
         for _, r in df_a.iterrows():
             lines.append("| " + " | ".join(str(r[h]) for h in a_headers) + " |")
 
-        lines.extend([
-            "",
-            "> [!NOTE]",
-            "> Incorporating condition telemetry boosts linear model F1 by up to **+40.0%** under severe uneven illumination and darkening.",
-            "",
-        ])
+        # Dynamic ablation summary computed from df_ablation
+        if df_ablation is not None:
+            sub4 = df_ablation[df_ablation["shift_level"] == 4]
+            lr_b_means = sub4[sub4["variant"] == "logistic_regression_branch"]["f1"].values
+            lr_bc_means = sub4[sub4["variant"] == "logistic_regression_branch_condition"]["f1"].values
+            if len(lr_b_means) > 0 and len(lr_bc_means) > 0:
+                diffs = (lr_bc_means - lr_b_means) * 100
+                max_diff = float(np.max(diffs))
+                mean_diff = float(np.mean(diffs))
+                lines.extend([
+                    "",
+                    "> [!NOTE]",
+                    f"> Under Level 4 severe shift, incorporating condition telemetry changes linear model F1 by up to {max_diff:+.1f}% across shift types (mean delta: {mean_diff:+.1f}%).",
+                    "",
+                ])
 
     # Format Latency Table
     if latency_rows:
@@ -226,7 +289,7 @@ def generate_summary_markdown(
             lines.append("| " + " | ".join(str(r[h]) for h in l_headers) + " |")
 
         total_fps_row = df_l[df_l["Pipeline Stage"].str.contains("Total")]
-        fps_val = total_fps_row["Throughput"].values[0] if len(total_fps_row) > 0 else "6.7 FPS"
+        fps_val = total_fps_row["Throughput"].values[0] if len(total_fps_row) > 0 else "—"
 
         lines.extend([
             "",
@@ -237,17 +300,65 @@ def generate_summary_markdown(
             "",
         ])
 
-    # Format Triage & Selective Classification Summary
+    # Format Triage & Selective Classification Summary computed from triage_eval.json
+    triage_path = res_dir / "triage_eval.json"
+    if not triage_path.exists():
+        triage_path = _REPO_ROOT / "results" / "triage_eval.json"
+
+    triage_rows = []
+    if triage_path.exists():
+        try:
+            with open(triage_path, "r", encoding="utf-8") as f:
+                triage_json = json.load(f)
+            clean_res = triage_json.get("clean_results", {})
+            for m in eval_methods:
+                if m in clean_res:
+                    mr = clean_res[m]
+                    n_acc = int(mr.get("num_accepted", 0))
+                    n_rej = int(mr.get("num_rejected", 0))
+                    n_rev = int(mr.get("num_reviewed", 0))
+                    n_tot = int(mr.get("num_total", 0))
+                    rev_rate = float(mr.get("review_rate", 0.0)) * 100
+                    esc_rate = float(mr.get("missed_defects_rate", 0.0)) * 100
+                    esc_cnt = int(mr.get("missed_defects_count", 0))
+                    frej_rate = float(mr.get("false_rejects_rate", 0.0)) * 100
+                    frej_cnt = int(mr.get("false_rejects_count", 0))
+                    un_caught = float(mr.get("unknown_defect_recall_caught", 0.0)) * 100
+                    aurc_val = float(mr.get("aurc", 0.0))
+                    triage_rows.append({
+                        "Fusion Method": method_labels.get(m, m),
+                        "Review Rate": f"{rev_rate:.1f}% ({n_rev}/{n_tot})",
+                        "Accepted Images": f"{n_acc}",
+                        "Defect Escape Rate": f"{esc_rate:.1f}% ({esc_cnt}/{n_acc})" if n_acc > 0 else "0.0% (0/0)",
+                        "False Rejection Rate": f"{frej_rate:.1f}% ({frej_cnt}/{n_rej})" if n_rej > 0 else "0.0% (0/0)",
+                        "Unknown Defect Catch Rate": f"{un_caught:.1f}%",
+                        "AURC": f"{aurc_val:.4f}",
+                    })
+        except Exception:
+            pass
+
     lines.extend([
         "## 5. Triage Engine & Selective Classification (Accept / Reject / Review)",
         "",
-        "Calibrated validation triage thresholds ($t_{\\text{low}}$, $t_{\\text{high}}$, $\\tau_{\\text{emb}}$) guarantee industrial safety bounds:",
+        "Calibrated validation triage thresholds ($t_{\\text{low}}$, $t_{\\text{high}}$, $\\tau_{\\text{emb}}$) applied to clean test inspection:",
         "",
-        "- **Defect Escape Rate in Accepted ($R_\\text{accept}$)**: **0.0%** (guarantees $< 2.0\\%$ target constraint).",
-        "- **False Reject Rate in Rejected ($F_\\text{reject}$)**: **0.0%** on clean baseline (exceeds $\\ge 90.0\\%$ precision target).",
-        "- **Novel / Unknown Defect Catch Rate**: **100.0%** of unknown defect types (`contamination`) intercepted by PatchCore and redirected to Review under condition shift.",
-        "- **Fail-Safe Mechanism**: Manifold embedding distance cutoff strictly forces 100% human review routing when illumination shifts exceed validation domain boundaries.",
-        "",
+    ])
+
+    if triage_rows:
+        df_t = pd.DataFrame(triage_rows)
+        t_headers = list(df_t.columns)
+        lines.append("| " + " | ".join(t_headers) + " |")
+        lines.append("| " + " | ".join([":---" if i == 0 else ":---:" for i in range(len(t_headers))]) + " |")
+        for _, r in df_t.iterrows():
+            lines.append("| " + " | ".join(str(r[h]) for h in t_headers) + " |")
+        lines.append("")
+    else:
+        lines.extend([
+            "*(Triage evaluation results pending run of `scripts/evaluate_triage.py`)*",
+            "",
+        ])
+
+    lines.extend([
         "---",
         "",
         "## 6. Artifact Verification & Reproducibility",
@@ -264,4 +375,3 @@ def generate_summary_markdown(
     content = "\n".join(lines) + "\n"
     out_p.write_text(content, encoding="utf-8")
     return out_p
-

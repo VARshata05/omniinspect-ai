@@ -69,11 +69,8 @@ class TestBootstrapMetrics:
 class TestAcceptanceFigureRegeneration:
     """Acceptance: deleting figures and rerunning one script regenerates them."""
 
-    def test_deleting_and_regenerating_from_csvs_alone(self):
+    def test_deleting_and_regenerating_from_csvs_alone(self, tmp_path: Path):
         results_dir = _REPO_ROOT / "results"
-        fig_dir = results_dir / "figures"
-        table_dir = results_dir / "tables"
-
         metrics_csv = results_dir / "benchmark_metrics.csv"
         rc_csv = results_dir / "risk_coverage.csv"
         ablation_csv = results_dir / "ablation.csv"
@@ -81,13 +78,16 @@ class TestAcceptanceFigureRegeneration:
         if not metrics_csv.exists() or not rc_csv.exists() or not ablation_csv.exists():
             pytest.skip("Results CSVs not yet generated — run scripts/run_all.py first.")
 
-        # 1. Delete all existing figures and tables
-        if fig_dir.exists():
-            for f in fig_dir.glob("*.png"):
-                f.unlink()
-        if table_dir.exists():
-            for t in table_dir.glob("*.*"):
-                t.unlink()
+        # Copy real CSVs to isolated tmp_path so real results/ is never deleted or modified
+        import shutil
+        for csv_p in [metrics_csv, rc_csv, ablation_csv]:
+            shutil.copy2(csv_p, tmp_path / csv_p.name)
+
+        fig_dir = tmp_path / "figures"
+        table_dir = tmp_path / "tables"
+
+        # 1. Initial generation into tmp_path
+        generate_all_figures_and_tables(tmp_path)
 
         target_figures = [
             fig_dir / "auroc_vs_severity.png",
@@ -101,12 +101,21 @@ class TestAcceptanceFigureRegeneration:
         ]
 
         for p in target_figures + target_tables:
-            assert not p.exists(), f"Failed to delete {p} before regeneration test!"
+            assert p.exists(), f"Initial generation failed for {p}!"
 
-        # 2. Rerun figure generator script strictly from the CSVs alone
-        artifacts = generate_all_figures_and_tables(results_dir)
+        # 2. Delete all generated figures and tables in tmp_path
+        for f in fig_dir.glob("*.png"):
+            f.unlink()
+        for t in table_dir.glob("*.*"):
+            t.unlink()
 
-        # 3. Assert all figures and tables exist and are non-empty
+        for p in target_figures + target_tables:
+            assert not p.exists(), f"Failed to delete {p} in tmp_path before regeneration test!"
+
+        # 3. Rerun figure generator script strictly from the CSVs alone in tmp_path
+        artifacts = generate_all_figures_and_tables(tmp_path)
+
+        # 4. Assert all figures and tables exist in tmp_path and are non-empty
         for p in target_figures:
             assert p.exists(), f"Figure {p.name} was not regenerated!"
             assert p.stat().st_size > 1024, f"Figure {p.name} is empty or corrupted!"
