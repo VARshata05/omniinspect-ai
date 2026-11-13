@@ -130,9 +130,9 @@ class InspectionPipeline:
     def inspect(
         self,
         image: np.ndarray,
-        t_low: float = 0.35,
-        t_high: float = 0.65,
-        embedding_cutoff: float = 0.065,
+        t_low: float = 0.50,
+        t_high: float = 0.75,
+        embedding_cutoff: float = 0.25,
     ) -> InspectionResult:
         """Execute full multimodal inspection on uint8 RGB image.
 

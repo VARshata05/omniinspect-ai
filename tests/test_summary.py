@@ -14,6 +14,9 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 def test_generate_summary_markdown(tmp_path: Path):
     """Verify that results/summary.md is generated cleanly from existing CSVs."""
     results_dir = _REPO_ROOT / "results"
+    metrics_csv = results_dir / "benchmark_metrics.csv"
+    if not metrics_csv.exists():
+        pytest.skip("benchmark_metrics.csv not found (run scripts/run_all.py first)")
     output_file = tmp_path / "test_summary.md"
 
     out_p = generate_summary_markdown(results_dir=results_dir, output_path=output_file)

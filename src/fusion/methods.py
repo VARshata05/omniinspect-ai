@@ -159,6 +159,10 @@ class YOLOOnlyFusion(BaseFusionMethod):
         self.operating_threshold = _find_best_f1_threshold(
             y_true, scores, default_tau=0.25
         )
+        # Rule: YOLO threshold must never be below the detector's confidence
+        # threshold (0.25).  YOLO cannot produce detections with conf < 0.25,
+        # so any threshold below that is meaningless and would flag every image.
+        self.operating_threshold = max(self.operating_threshold, 0.25)
         return self.operating_threshold
 
     def predict_score(self, df: pd.DataFrame) -> np.ndarray:

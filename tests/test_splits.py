@@ -27,7 +27,7 @@ def test_config_loading():
 def test_leak_free_split_generation_protocol():
     """Verify that split generation enforces 90/10 fit/val and 30/70 val/test without leakage."""
     config = load_config("configs/config.yaml")
-    split_res = make_splits_for_category("bottle", config=config, create_mock_if_missing=True)
+    split_res = make_splits_for_category("bottle", config=config, create_mock_if_missing=True, save_splits=False)
 
     set_fit = set(split_res["patchcore_fit"])
     set_nval = set(split_res["normal_val"])

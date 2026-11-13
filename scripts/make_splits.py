@@ -160,6 +160,7 @@ def make_splits_for_category(
     category: str,
     config: Dict[str, Any],
     create_mock_if_missing: bool = True,
+    save_splits: bool = True,
 ) -> Dict[str, Any]:
     """Create strict leak-free splits and generate the YOLO dataset for a category.
 
@@ -382,11 +383,12 @@ def make_splits_for_category(
     payload_str = json.dumps(split_payload, sort_keys=True)
     split_payload["integrity_hash"] = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()
 
-    splits_dir = Path("splits")
-    splits_dir.mkdir(parents=True, exist_ok=True)
-    out_file = splits_dir / f"{category}.json"
-    with open(out_file, "w", encoding="utf-8") as f:
-        json.dump(split_payload, f, indent=2)
+    if save_splits:
+        splits_dir = Path("splits")
+        splits_dir.mkdir(parents=True, exist_ok=True)
+        out_file = splits_dir / f"{category}.json"
+        with open(out_file, "w", encoding="utf-8") as f:
+            json.dump(split_payload, f, indent=2)
 
     return split_payload
 
