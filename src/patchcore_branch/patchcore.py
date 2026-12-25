@@ -25,6 +25,7 @@ from PIL import Image
 from sklearn.metrics import roc_auc_score
 
 from src.features.extractor import PatchFeatureExtractor
+from src.utils.artifacts import compute_file_sha256, compute_patchcore_config_hash
 
 
 class PatchCore:
@@ -72,6 +73,16 @@ class PatchCore:
         self.memory_bank: Optional[torch.Tensor] = None
         self.patch_spatial_dim: Optional[Tuple[int, int]] = None
         self.feature_dim: Optional[int] = None
+        self.split_hash: Optional[str] = None
+        self.model_config_hash: str = compute_patchcore_config_hash(
+            backbone_name=self.backbone_name,
+            layers=self.layers,
+            coreset_sampling_ratio=self.coreset_sampling_ratio,
+            num_neighbors=self.num_neighbors,
+            seed=self.seed,
+            pretrained=self.pretrained,
+        )
+        self.cache_file_used: Optional[Path] = None
 
         self.transform = T.Compose([
             T.Resize((224, 224), interpolation=T.InterpolationMode.BILINEAR),
@@ -151,29 +162,48 @@ class PatchCore:
 
         return features[selected_indices].clone()
 
+    def get_model_hash(self) -> str:
+        """Return a hash representing both PatchCore configuration and fitted weights/bank."""
+        if self.cache_file_used is not None and self.cache_file_used.exists():
+            bank_sha = compute_file_sha256(self.cache_file_used)
+        elif self.memory_bank is not None:
+            mb_bytes = self.memory_bank.detach().cpu().numpy().tobytes()
+            bank_sha = hashlib.sha256(mb_bytes).hexdigest()
+        else:
+            bank_sha = "unfitted"
+        return hashlib.sha256(f"{self.model_config_hash}|{bank_sha}".encode("utf-8")).hexdigest()
+
     def fit(
         self,
         image_paths: List[Union[str, Path]],
         cache_name: Optional[str] = None,
         force_recompute: bool = False,
+        split_hash: Optional[str] = None,
     ) -> "PatchCore":
         """Fit PatchCore memory bank strictly on nominal training images (patchcore_fit).
 
         Args:
             image_paths: List of file paths to normal training images.
-            cache_name: Identifier for memory bank cache file (e.g. 'bottle_resnet18').
+            cache_name: Identifier for memory bank cache file.
             force_recompute: If True, bypass existing disk cache and recompute.
+            split_hash: Cryptographic split integrity hash embedded/verified in cache.
 
         Returns:
             Self instance with populated memory_bank.
         """
+        self.split_hash = split_hash
+
         # 1. Attempt cache load if cache_name is provided
         cache_file = None
         if self.cache_dir and cache_name:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             cache_file = self.cache_dir / f"{cache_name}.pt"
             if cache_file.exists() and not force_recompute:
-                loaded = self.load_memory_bank(cache_file)
+                loaded = self.load_memory_bank(
+                    cache_file,
+                    expected_split_hash=split_hash,
+                    expected_model_config_hash=self.model_config_hash,
+                )
                 if loaded:
                     return self
 
@@ -204,16 +234,21 @@ class PatchCore:
 
         # 4. Save to cache
         if cache_file:
-            self.save_memory_bank(cache_file)
+            self.save_memory_bank(cache_file, split_hash=split_hash)
 
         return self
 
-    def save_memory_bank(self, path: Union[str, Path]) -> None:
-        """Persist memory bank and metadata to disk."""
+    def save_memory_bank(
+        self,
+        path: Union[str, Path],
+        split_hash: Optional[str] = None,
+    ) -> None:
+        """Persist memory bank and metadata (including split/model hashes) to disk."""
         if self.memory_bank is None:
             raise ValueError("No fitted memory bank to save.")
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        sh = split_hash if split_hash is not None else self.split_hash
         torch.save(
             {
                 "memory_bank": self.memory_bank,
@@ -222,21 +257,42 @@ class PatchCore:
                 "patch_spatial_dim": self.patch_spatial_dim,
                 "feature_dim": self.feature_dim,
                 "coreset_sampling_ratio": self.coreset_sampling_ratio,
+                "num_neighbors": self.num_neighbors,
+                "seed": self.seed,
+                "pretrained": self.pretrained,
+                "split_hash": sh,
+                "model_config_hash": self.model_config_hash,
             },
             str(target),
         )
+        self.cache_file_used = target
 
-    def load_memory_bank(self, path: Union[str, Path]) -> bool:
-        """Load memory bank and metadata from disk cache."""
+    def load_memory_bank(
+        self,
+        path: Union[str, Path],
+        expected_split_hash: Optional[str] = None,
+        expected_model_config_hash: Optional[str] = None,
+    ) -> bool:
+        """Load memory bank from disk cache, rejecting stale split or model hashes."""
         target = Path(path)
         if not target.exists():
             return False
         checkpoint = torch.load(str(target), map_location=self.device, weights_only=False)
+
+        if expected_split_hash is not None:
+            if checkpoint.get("split_hash") != expected_split_hash:
+                return False
+        if expected_model_config_hash is not None:
+            if checkpoint.get("model_config_hash") != expected_model_config_hash:
+                return False
+
         self.memory_bank = checkpoint["memory_bank"].to(self.device)
         self.backbone_name = checkpoint.get("backbone_name", self.backbone_name)
         self.layers = checkpoint.get("layers", self.layers)
         self.patch_spatial_dim = checkpoint.get("patch_spatial_dim", (28, 28))
         self.feature_dim = checkpoint.get("feature_dim", self.memory_bank.shape[-1])
+        self.split_hash = checkpoint.get("split_hash", self.split_hash)
+        self.cache_file_used = target
         return True
 
     @torch.no_grad()

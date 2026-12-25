@@ -23,6 +23,12 @@ from src.feature_table import extract_condition_features
 from src.fusion import ConditionAwareFuser, ConditionEstimator
 from src.patchcore_branch import PatchCore
 from src.triage import TriageDecision
+from src.utils.artifacts import (
+    compute_patchcore_config_hash,
+    load_split_with_hash,
+    resolve_patchcore_cache_file,
+    yolo_weights_path,
+)
 from src.yolo_branch import YOLOBranch
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -50,15 +56,30 @@ class InspectionPipeline:
     def __init__(
         self,
         category: str = "bottle",
+        seed: int = 42,
         weights_dir: Optional[Path] = None,
         cache_dir: Optional[Path] = None,
     ) -> None:
         self.category = category
+        self.seed = int(seed)
         self.weights_dir = Path(weights_dir) if weights_dir else _REPO_ROOT / "weights" / "yolo"
         self.cache_dir = Path(cache_dir) if cache_dir else _REPO_ROOT / "results" / "cache" / "patchcore"
 
-        # 1. Load YOLO branch from weights
-        yolo_path = self.weights_dir / f"{category}_best.pt"
+        # Load split with integrity verification
+        self.split_data: Optional[Dict[str, Any]] = None
+        self.split_hash: str = ""
+        try:
+            self.split_data, self.split_hash = load_split_with_hash(
+                category=self.category,
+                seed=self.seed,
+                splits_dir=_REPO_ROOT / "splits",
+                verify_hash=True,
+            )
+        except FileNotFoundError:
+            self.split_data = None
+
+        # 1. Load YOLO branch from seeded weights
+        yolo_path = yolo_weights_path(self.category, self.seed, weights_dir=self.weights_dir)
         if not yolo_path.exists():
             yolo_path = _REPO_ROOT / "yolov8n.pt"
 
@@ -69,15 +90,38 @@ class InspectionPipeline:
             device="cpu",
         )
 
-        # 2. Load PatchCore branch from disk cache
+        # 2. Load PatchCore branch from hash-verified disk cache
         self.pc = PatchCore(
             backbone_name="resnet18",
             cache_dir=str(self.cache_dir),
+            seed=self.seed,
             device="cpu",
         )
-        pc_cache_file = self.cache_dir / f"{category}_resnet18_ratio10.pt"
+        cfg_hash = compute_patchcore_config_hash(
+            backbone_name="resnet18",
+            layers=["layer2", "layer3"],
+            coreset_sampling_ratio=0.10,
+            num_neighbors=3,
+            seed=self.seed,
+            pretrained=True,
+        )
+        pc_cache_file = resolve_patchcore_cache_file(
+            category=self.category,
+            seed=self.seed,
+            backbone_name="resnet18",
+            coreset_sampling_ratio=0.10,
+            split_hash=self.split_hash,
+            model_cfg_hash=cfg_hash,
+            cache_dir=self.cache_dir,
+        )
         if pc_cache_file.exists():
-            self.pc.load_memory_bank(pc_cache_file)
+            loaded = self.pc.load_memory_bank(
+                pc_cache_file,
+                expected_split_hash=self.split_hash or None,
+                expected_model_config_hash=cfg_hash,
+            )
+            if not loaded:
+                raise ValueError(f"PatchCore cache failed split/model hash verification: {pc_cache_file}")
         else:
             raise FileNotFoundError(f"PatchCore cache file not found: {pc_cache_file}")
 
@@ -96,14 +140,10 @@ class InspectionPipeline:
 
     def _load_calibration_embeddings(self) -> None:
         """Extract and cache normal validation embeddings for distance baseline."""
-        split_file = _REPO_ROOT / "splits" / f"{self.category}.json"
-        if not split_file.exists():
+        if self.split_data is None:
             return
 
-        with open(split_file) as f:
-            split_data = json.load(f)
-
-        normal_paths = split_data.get("normal_val", [])
+        normal_paths = self.split_data.get("normal_val", [])
         embeddings = []
         for p in normal_paths:
             full_p = _REPO_ROOT / p

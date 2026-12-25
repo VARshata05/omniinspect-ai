@@ -94,9 +94,9 @@ st.markdown("""
 
 
 @st.cache_resource
-def get_pipeline(category: str = "bottle") -> InspectionPipeline:
+def get_pipeline(category: str = "bottle", seed: int = 42) -> InspectionPipeline:
     """Load cached YOLO and PatchCore models without retraining."""
-    return InspectionPipeline(category=category)
+    return InspectionPipeline(category=category, seed=seed)
 
 
 def main() -> None:
@@ -118,7 +118,8 @@ def main() -> None:
         st.header("⚙️ Triage & Alert Settings")
 
         st.subheader("Inspection Target")
-        category = st.selectbox("Category", ["bottle"], index=0)
+        category = st.selectbox("Category", ["bottle", "hazelnut", "tile"], index=0)
+        seed = st.selectbox("Model Seed", [42, 123, 456], index=0)
 
         st.subheader("Decision Thresholds")
         t_low = st.slider(
@@ -205,7 +206,7 @@ def main() -> None:
     # -----------------------------------------------------------------------
     # Image Input Selection
     # -----------------------------------------------------------------------
-    pipeline = get_pipeline(category=category)
+    pipeline = get_pipeline(category=category, seed=seed)
 
     input_mode = st.radio(
         "Select Inspection Source",
@@ -217,12 +218,27 @@ def main() -> None:
     input_source_desc = ""
 
     if input_mode == "Preset Samples":
-        sample_options = {
-            "Clean Normal Bottle": "data/mvtec/bottle/test/good/000.png",
-            "Defective Bottle (Broken Large - Known)": "data/mvtec/bottle/test/broken_large/000.png",
-            "Defective Bottle (Contamination - Unknown)": "data/mvtec/bottle/test/contamination/000.png",
-            "Clean Normal Bottle (Sample 2)": "data/mvtec/bottle/test/good/001.png",
+        preset_map = {
+            "bottle": {
+                "Clean Normal Bottle": "data/mvtec/bottle/test/good/000.png",
+                "Defective Bottle (Broken Large - Known)": "data/mvtec/bottle/test/broken_large/000.png",
+                "Defective Bottle (Contamination - Unknown)": "data/mvtec/bottle/test/contamination/000.png",
+                "Clean Normal Bottle (Sample 2)": "data/mvtec/bottle/test/good/001.png",
+            },
+            "hazelnut": {
+                "Clean Normal Hazelnut": "data/mvtec/hazelnut/test/good/000.png",
+                "Defective Hazelnut (Crack - Known)": "data/mvtec/hazelnut/test/crack/000.png",
+                "Defective Hazelnut (Hole - Unknown)": "data/mvtec/hazelnut/test/hole/000.png",
+                "Clean Normal Hazelnut (Sample 2)": "data/mvtec/hazelnut/test/good/001.png",
+            },
+            "tile": {
+                "Clean Normal Tile": "data/mvtec/tile/test/good/000.png",
+                "Defective Tile (Crack - Known)": "data/mvtec/tile/test/crack/000.png",
+                "Defective Tile (Oil - Unknown)": "data/mvtec/tile/test/oil/000.png",
+                "Clean Normal Tile (Sample 2)": "data/mvtec/tile/test/good/001.png",
+            },
         }
+        sample_options = preset_map.get(category, preset_map["bottle"])
         chosen_sample = st.selectbox("Choose Sample Item", list(sample_options.keys()))
         sample_rel_path = sample_options[chosen_sample]
         sample_full_path = _REPO_ROOT / sample_rel_path

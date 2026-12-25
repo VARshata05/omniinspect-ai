@@ -3,6 +3,7 @@
 
 system:
   seed: 42
+  seeds: [42, 123, 456]
   device: "cpu"
   num_workers: 0
   image_size: [224, 224]
@@ -14,6 +15,17 @@ paths:
   configs_dir: "configs"
 
 dataset:
+  eval_categories:
+    - "bottle"
+    - "hazelnut"
+    - "tile"
+  split_protocol:
+    calib_count: 50
+    feedback_count: 30
+    normal_val_ratio: 0.10
+    yolo_train_known_per_type: 5
+    yolo_train_bg_count: 20
+    val_ratio: 0.30
   categories:
     - "bottle"
     - "cable"
@@ -61,8 +73,8 @@ dataset:
       known: ["scratch_head", "scratch_neck"]
       unknown: ["manipulated_front", "thread_side", "thread_top"]
     tile:
-      known: ["crack", "cut"]
-      unknown: ["glue_strip", "gray_stroke", "oil", "rough"]
+      known: ["crack", "glue_strip"]
+      unknown: ["gray_stroke", "oil", "rough"]
     toothbrush:
       known: ["defective"]
       unknown: []

@@ -157,25 +157,23 @@ class TestAcceptanceDisjointness:
         assert len(val_images) > 0 and len(test_images) > 0
 
     def test_feature_table_parquet_disjointness(self):
-        """Verify strict zero-leakage disjointness on the actual feature table parquet if built."""
-        parquet_path = _REPO_ROOT / "results" / "feature_table.parquet"
-        if not parquet_path.exists():
-            pytest.skip("feature_table.parquet not found — run scripts/build_feature_table.py first")
+        """Verify strict zero-leakage disjointness per (category, seed) on built parquets."""
+        per_files = sorted((_REPO_ROOT / "results").glob("feature_table_*_seed*.parquet"))
+        if not per_files:
+            pytest.skip("Per-combo feature_table parquets not found — run scripts/build_feature_table.py first")
 
         import pyarrow.parquet as pq
-        df = pq.read_table(str(parquet_path)).to_pandas()
-
-        val_df = df[df["split"] == "val"]
-        test_df = df[df["split"] == "test"]
-
-        val_images = set(val_df["image_id"].unique())
-        test_images = set(test_df["image_id"].unique())
-
-        assert val_images.isdisjoint(test_images), (
-            f"Real feature table has data leakage! Overlap: {val_images & test_images}"
-        )
-        assert set(val_df.index).isdisjoint(set(test_df.index))
-        assert len(val_df) > 0 and len(test_df) > 0
+        for pq_path in per_files:
+            df = pq.read_table(str(pq_path)).to_pandas()
+            val_df = df[df["split"] == "val"]
+            test_df = df[df["split"] == "test"]
+            val_images = set(val_df["image_id"].unique())
+            test_images = set(test_df["image_id"].unique())
+            assert val_images.isdisjoint(test_images), (
+                f"{pq_path.name} has data leakage! Overlap: {val_images & test_images}"
+            )
+            assert set(val_df.index).isdisjoint(set(test_df.index))
+            assert len(val_df) > 0 and len(test_df) > 0
 
 
 # ---------------------------------------------------------------------------

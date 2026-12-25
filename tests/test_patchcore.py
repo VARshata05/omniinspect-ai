@@ -84,6 +84,36 @@ def test_patchcore_fit_and_caching(dummy_train_images: list, tmp_path: Path) -> 
     assert torch.equal(model.memory_bank, model2.memory_bank)
 
 
+def test_patchcore_cache_invalidated_on_hash_change(dummy_train_images: list, tmp_path: Path) -> None:
+    """Verify PatchCore rejects stale caches when split_hash or model_config_hash changes."""
+    cache_dir = tmp_path / "cache"
+    model = PatchCore(
+        backbone_name="resnet18",
+        coreset_sampling_ratio=0.10,
+        pretrained=True,
+        seed=42,
+        cache_dir=cache_dir,
+    )
+    model.fit(dummy_train_images, cache_name="shared_name", split_hash="split_hash_A")
+    cache_file = cache_dir / "shared_name.pt"
+    assert cache_file.exists()
+
+    # Exact hashes load cleanly
+    m_same = PatchCore(backbone_name="resnet18", coreset_sampling_ratio=0.10, seed=42, cache_dir=cache_dir)
+    assert m_same.load_memory_bank(
+        cache_file, expected_split_hash="split_hash_A", expected_model_config_hash=model.model_config_hash
+    ) is True
+
+    # Changed split hash must be rejected
+    assert m_same.load_memory_bank(cache_file, expected_split_hash="split_hash_B") is False
+
+    # Changed model config hash (e.g. different seed) must be rejected
+    m_other_seed = PatchCore(backbone_name="resnet18", coreset_sampling_ratio=0.10, seed=123, cache_dir=cache_dir)
+    assert m_other_seed.load_memory_bank(
+        cache_file, expected_split_hash="split_hash_A", expected_model_config_hash=m_other_seed.model_config_hash
+    ) is False
+
+
 def test_patchcore_predict_contract(dummy_train_images: list, dummy_defect_image: str, tmp_path: Path) -> None:
     """Verify that predict returns anomaly_map, image_score, and global_embedding with expected types and shapes."""
     model = PatchCore(
@@ -137,9 +167,9 @@ def test_patchcore_anomaly_discrimination(dummy_train_images: list, dummy_defect
 
 def test_patchcore_evaluate_clean_bottle() -> None:
     """Acceptance Test: clean image AUROC is in the high 90s on easy categories (bottle)."""
-    split_file = Path("splits/bottle.json")
+    split_file = Path("splits/bottle_seed42.json")
     if not split_file.exists():
-        pytest.skip("splits/bottle.json does not exist")
+        pytest.skip("splits/bottle_seed42.json does not exist")
 
     with open(split_file, "r", encoding="utf-8") as f:
         split = json.load(f)

@@ -299,9 +299,9 @@ class TestRowCountAcceptance:
     @pytest.mark.parametrize("category", ["bottle", "hazelnut", "tile"])
     def test_expected_row_count_formula(self, category):
         """Verify expected = (val_count + test_count) × 30 for each category."""
-        split_path = _REPO_ROOT / "splits" / f"{category}.json"
+        split_path = _REPO_ROOT / "splits" / f"{category}_seed42.json"
         if not split_path.exists():
-            pytest.skip(f"splits/{category}.json not found")
+            pytest.skip(f"splits/{category}_seed42.json not found")
         with open(split_path) as f:
             split_data = json.load(f)
 
@@ -316,46 +316,44 @@ class TestRowCountAcceptance:
         n_shifts = sum(len(levels) for levels in sev.values())
 
         expected = n_eval * n_shifts
-        # For bottle: 11 test + 11 val = 35 × 30 = 1050
-        # For hazelnut: test=31 val counts vary
         assert expected > 0, f"{category}: expected row count must be positive"
         assert n_shifts == 30, f"Shift grid must be 30 combos, got {n_shifts}"
 
-    def test_parquet_row_count_if_exists(self):
-        """If the feature table parquet exists, verify its row counts match formula."""
-        import yaml
-        parquet_path = _REPO_ROOT / "results" / "feature_table.parquet"
-        if not parquet_path.exists():
-            pytest.skip("feature_table.parquet not yet built — run build_feature_table.py first")
+    def test_row_cache_key_changes_with_split_and_model_hashes(self):
+        """Verify row cache key changes if split_hash, pc_model_hash, or yolo_model_hash changes."""
+        from scripts.build_feature_table import _row_cache_key
 
+        k_base = _row_cache_key("bottle", 42, "splitA", "pcA", "yoloA", "img.png", "brightness", 0)
+        k_split = _row_cache_key("bottle", 42, "splitB", "pcA", "yoloA", "img.png", "brightness", 0)
+        k_pc = _row_cache_key("bottle", 42, "splitA", "pcB", "yoloA", "img.png", "brightness", 0)
+        k_yolo = _row_cache_key("bottle", 42, "splitA", "pcA", "yoloB", "img.png", "brightness", 0)
+        k_seed = _row_cache_key("bottle", 123, "splitA", "pcA", "yoloA", "img.png", "brightness", 0)
+
+        assert len({k_base, k_split, k_pc, k_yolo, k_seed}) == 5
+
+    def test_parquet_row_count_if_exists(self):
+        """If per-combo feature table parquets exist, verify their row counts match formula."""
+        import yaml
         import pyarrow.parquet as pq
-        table = pq.read_table(str(parquet_path))
-        df_cats = {}
-        for batch in table.to_batches():
-            cats = batch.column("category").to_pylist()
-            splits = batch.column("split").to_pylist()
-            for cat, sp in zip(cats, splits):
-                df_cats.setdefault(cat, set()).add(sp)
 
         with open(_REPO_ROOT / "configs" / "config.yaml") as f:
             cfg = yaml.safe_load(f)
         sev = cfg["shifts"]["severity_levels"]
         n_shifts = sum(len(levels) for levels in sev.values())
 
-        for cat in df_cats:
-            split_path = _REPO_ROOT / "splits" / f"{cat}.json"
+        per_files = sorted((_REPO_ROOT / "results").glob("feature_table_*_seed*.parquet"))
+        if not per_files:
+            pytest.skip("Per-combo feature_table parquets not yet built")
+
+        for pq_path in per_files:
+            df = pq.read_table(str(pq_path)).to_pandas()
+            cat = str(df["category"].iloc[0])
+            seed = int(df["seed"].iloc[0])
+            split_path = _REPO_ROOT / "splits" / f"{cat}_seed{seed}.json"
             if not split_path.exists():
                 continue
             with open(split_path) as f:
                 sd = json.load(f)
-            n_eval = len(sd.get("val", [])) + len(sd.get("test", []))
-            expected = n_eval * n_shifts
-            # Count actual rows for this category
-            actual = sum(
-                1 for row in table.to_pydict().get("category", [])
-                if row == cat
-            )
-            assert actual == expected, (
-                f"{cat}: expected {expected} rows, got {actual}"
-            )
+            expected = (len(sd.get("val", [])) + len(sd.get("test", []))) * n_shifts
+            assert len(df) == expected, f"{pq_path.name}: expected {expected} rows, got {len(df)}"
 

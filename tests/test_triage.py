@@ -144,9 +144,9 @@ class TestAcceptanceZeroReviewRateMatch:
             )
 
     def test_real_feature_table_acceptance_match(self):
-        parquet_path = _REPO_ROOT / "results" / "feature_table.parquet"
+        parquet_path = _REPO_ROOT / "results" / "feature_table_bottle_seed42.parquet"
         if not parquet_path.exists():
-            pytest.skip("feature_table.parquet not found — run scripts/build_feature_table.py first")
+            pytest.skip("feature_table_bottle_seed42.parquet not found — run scripts/build_feature_table.py first")
 
         import pyarrow.parquet as pq
         df = pq.read_table(str(parquet_path)).to_pandas()

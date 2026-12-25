@@ -1,25 +1,20 @@
-"""Build the OmniInspect-AI feature table.
+"""Build the OmniInspect-AI feature tables per (category, seed).
 
 For every val and test image under every shift × level combination, runs both
-branches and writes one row to a parquet file.
+branches and writes:
+  - Per-(category, seed) table: results/feature_table_{category}_seed{seed}.parquet
+  - Aggregated table (optional / default): results/feature_table.parquet
 
-Output
-------
-  results/feature_table.parquet   – full table (all categories × shifts × levels)
-
-Row cache
----------
-  results/cache/feature_table/{category}_{shift}_{level}_{image_hash}.pkl
-  Cached rows are skipped on reruns → only new combinations are computed.
-
-Usage
------
-  python scripts/build_feature_table.py --categories bottle hazelnut tile [--force]
+Row cache:
+  results/cache/feature_table/{category}_seed{seed}/{cache_key}.pkl
+  where cache_key = sha256(category|seed|split_hash|pc_model_hash|yolo_model_hash|image_id|shift_name|level).
+  Any change to splits, PatchCore bank/config, or YOLO weights invalidates old cache keys automatically.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -27,14 +22,13 @@ import pickle
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-# Repo root on sys.path so src.* imports work from any cwd
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
@@ -42,39 +36,50 @@ os.environ.setdefault("MPLCONFIGDIR", str(_REPO_ROOT / "results" / ".matplotlib"
 
 import yaml
 
-from src.patchcore_branch import PatchCore
-from src.yolo_branch import YOLOBranch
 from src.feature_table import build_row
+from src.patchcore_branch import PatchCore
 from src.shifts import apply_shift
+from src.utils.artifacts import (
+    compute_patchcore_config_hash,
+    compute_yolo_model_hash,
+    feature_table_path,
+    get_category_seed_tag,
+    load_split_with_hash,
+    patchcore_cache_filename,
+    yolo_weights_path,
+)
+from src.yolo_branch import YOLOBranch
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _load_config() -> Dict[str, Any]:
     cfg_path = _REPO_ROOT / "configs" / "config.yaml"
-    with open(cfg_path) as f:
+    with open(cfg_path, encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
-def _load_split(category: str) -> Dict[str, Any]:
-    split_path = _REPO_ROOT / "splits" / f"{category}.json"
-    with open(split_path) as f:
-        return json.load(f)
-
-
 def _load_image(path: str) -> Optional[np.ndarray]:
-    """Load image as uint8 RGB numpy array; return None if file missing."""
     img = cv2.imread(path)
     if img is None:
         return None
     return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
 
-def _row_cache_key(category: str, image_id: str, shift_name: str, level: int) -> str:
-    """Deterministic cache key for one (image, shift, level) combination."""
-    raw = f"{category}|{image_id}|{shift_name}|{level}"
-    return hashlib.sha256(raw.encode()).hexdigest()
+def _row_cache_key(
+    category: str,
+    seed: int,
+    split_hash: str,
+    pc_model_hash: str,
+    yolo_model_hash: str,
+    image_id: str,
+    shift_name: str,
+    level: int,
+) -> str:
+    """Deterministic cache key bound to split_hash and both model hashes."""
+    raw = (
+        f"{category}|{int(seed)}|{split_hash}|{pc_model_hash}|{yolo_model_hash}|"
+        f"{image_id}|{shift_name}|{int(level)}"
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _save_row_cache(cache_dir: Path, key: str, row: Dict[str, Any]) -> None:
@@ -91,20 +96,11 @@ def _load_row_cache(cache_dir: Path, key: str) -> Optional[Dict[str, Any]]:
         return pickle.load(f)
 
 
-# ---------------------------------------------------------------------------
-# Normal-val calibration statistics
-# ---------------------------------------------------------------------------
-
 def _compute_normal_val_stats(
     pc: PatchCore, split_data: Dict[str, Any]
-) -> tuple[np.ndarray, np.ndarray]:
-    """Run PatchCore on all normal_val images; return (scores, embeddings).
-
-    normal_val is a list of path strings (relative to repo root).
-    """
+) -> Tuple[np.ndarray, np.ndarray]:
     scores, embeddings = [], []
     for item in split_data["normal_val"]:
-        # normal_val items are plain path strings, not dicts
         img_rel = item if isinstance(item, str) else item["image"]
         img_path = str(_REPO_ROOT / img_rel)
         img = _load_image(img_path)
@@ -116,14 +112,9 @@ def _compute_normal_val_stats(
     return np.array(scores, dtype=np.float32), np.array(embeddings, dtype=np.float32)
 
 
-# ---------------------------------------------------------------------------
-# Shift grid
-# ---------------------------------------------------------------------------
-
-def _get_shift_grid(cfg: Dict[str, Any]) -> List[tuple[str, int]]:
-    """Return all (shift_name, level) pairs from config, including (clean, 0)."""
+def _get_shift_grid(cfg: Dict[str, Any]) -> List[Tuple[str, int]]:
     sev = cfg["shifts"]["severity_levels"]
-    pairs: List[tuple[str, int]] = []
+    pairs: List[Tuple[str, int]] = []
     for shift_name, levels in sev.items():
         for lvl in sorted(levels.keys()):
             pairs.append((shift_name, int(lvl)))
@@ -131,7 +122,6 @@ def _get_shift_grid(cfg: Dict[str, Any]) -> List[tuple[str, int]]:
 
 
 def _apply_shift_safe(image: np.ndarray, shift_name: str, level: int, seed: int) -> np.ndarray:
-    """Apply shift; level 0 returns the original array unchanged."""
     try:
         result = apply_shift(image, shift_name, level, seed=seed)
         if result is None:
@@ -141,92 +131,116 @@ def _apply_shift_safe(image: np.ndarray, shift_name: str, level: int, seed: int)
         return image
 
 
-# ---------------------------------------------------------------------------
-# Per-category processing
-# ---------------------------------------------------------------------------
-
-def process_category(
+def process_category_seed(
     category: str,
+    seed: int,
     cfg: Dict[str, Any],
     force: bool = False,
+    skip_existing: bool = False,
     quiet: bool = False,
+    results_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
-    """Build all rows for one category.  Returns list of row dicts."""
+    """Build (or resume) all feature table rows for one (category, seed)."""
+    res_dir = results_dir or (_REPO_ROOT / "results")
+    splits_dir = _REPO_ROOT / cfg.get("paths", {}).get("splits_dir", "splits")
+    tag = get_category_seed_tag(category, seed)
 
-    seed = int(cfg["system"]["seed"])
-    cache_dir = _REPO_ROOT / "results" / "cache" / "feature_table" / category
+    split_data, split_hash = load_split_with_hash(category, seed, splits_dir=splits_dir, verify_hash=True)
 
-    split_data = _load_split(category)
+    # --- Load / fit PatchCore with split + model hash validation ---
+    pc_cfg = cfg["patchcore"]
+    backbone = pc_cfg["backbone"]
+    layers = list(pc_cfg["layers"])
+    coreset_ratio = float(pc_cfg["coreset_sampling_ratio"])
+    num_neighbors = int(pc_cfg["num_neighbors"])
+    pc_cache_dir = res_dir / "cache" / "patchcore"
 
-    # --- Load / fit PatchCore ---
     pc = PatchCore(
-        backbone_name=cfg["patchcore"]["backbone"],
-        layers=cfg["patchcore"]["layers"],
-        coreset_sampling_ratio=float(cfg["patchcore"]["coreset_sampling_ratio"]),
-        num_neighbors=int(cfg["patchcore"]["num_neighbors"]),
+        backbone_name=backbone,
+        layers=layers,
+        coreset_sampling_ratio=coreset_ratio,
+        num_neighbors=num_neighbors,
         seed=seed,
-        cache_dir=str(_REPO_ROOT / "results" / "cache" / "patchcore"),
+        cache_dir=str(pc_cache_dir),
     )
-    pc_cache_name = f"{category}_{cfg['patchcore']['backbone']}_ratio10"
-    cache_file = _REPO_ROOT / "results" / "cache" / "patchcore" / f"{pc_cache_name}.pt"
+    model_cfg_hash = compute_patchcore_config_hash(
+        backbone_name=backbone,
+        layers=layers,
+        coreset_sampling_ratio=coreset_ratio,
+        num_neighbors=num_neighbors,
+        seed=seed,
+        pretrained=True,
+    )
+    pc_cache_name = patchcore_cache_filename(
+        category=category,
+        seed=seed,
+        backbone_name=backbone,
+        coreset_sampling_ratio=coreset_ratio,
+        split_hash=split_hash,
+        model_cfg_hash=model_cfg_hash,
+    )
 
-    if cache_file.exists():
-        pc.load_memory_bank(cache_file)
-        if not quiet:
-            print(f"[{category}] PatchCore memory bank loaded from cache.")
-    else:
-        if not quiet:
-            print(f"[{category}] Fitting PatchCore on patchcore_fit images...")
-        # patchcore_fit items are plain path strings relative to repo root
-        fit_paths = [
-            str(_REPO_ROOT / (item if isinstance(item, str) else item["image"]))
-            for item in split_data["patchcore_fit"]
-        ]
-        pc.fit(fit_paths, cache_name=pc_cache_name)
-        if not quiet:
-            print(f"[{category}] PatchCore fitted ({len(fit_paths)} images).")
+    fit_paths = [
+        str(_REPO_ROOT / (item if isinstance(item, str) else item["image"]))
+        for item in split_data["patchcore_fit"]
+    ]
+    pc.fit(fit_paths, cache_name=pc_cache_name, force_recompute=False, split_hash=split_hash)
+    pc_model_hash = pc.get_model_hash()
 
-    # --- Normal-val calibration ---
+    # --- Load YOLO weights ---
+    weights_path = yolo_weights_path(category, seed, weights_dir=_REPO_ROOT / "weights" / "yolo")
+    model_path = str(weights_path) if weights_path.exists() else str(_REPO_ROOT / "yolov8n.pt")
+    conf_thr = float(cfg["yolo"]["conf_threshold"])
+    iou_thr = float(cfg["yolo"]["iou_threshold"])
+    imgsz = int(cfg["yolo"].get("input_size", 416))
+
+    yolo_model_hash = compute_yolo_model_hash(model_path, conf_thr, iou_thr, imgsz=imgsz)
+
+    # --- Check if per-combo parquet already exists with identical hashes ---
+    per_parquet = feature_table_path(category, seed, results_dir=res_dir)
+    per_meta = per_parquet.with_suffix(".meta.json")
+    eval_items = [dict(item, split="val") for item in split_data.get("val", [])] + [
+        dict(item, split="test") for item in split_data.get("test", [])
+    ]
+    shift_grid = _get_shift_grid(cfg)
+    expected_rows = len(eval_items) * len(shift_grid)
+
+    if skip_existing and not force and per_parquet.exists() and per_meta.exists():
+        with open(per_meta, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        if (
+            meta.get("split_hash") == split_hash
+            and meta.get("pc_model_hash") == pc_model_hash
+            and meta.get("yolo_model_hash") == yolo_model_hash
+            and int(meta.get("row_count", -1)) == expected_rows
+        ):
+            existing_rows = pq.read_table(str(per_parquet)).to_pylist()
+            if len(existing_rows) == expected_rows:
+                if not quiet:
+                    print(f"[{tag}] Resumed existing feature table ({expected_rows} rows, hashes verified).")
+                return existing_rows
+
     if not quiet:
-        print(f"[{category}] Computing normal_val calibration statistics...")
-    nv_scores, nv_embeddings = _compute_normal_val_stats(pc, split_data)
-    if not quiet:
-        print(f"[{category}] normal_val: {len(nv_scores)} scores, mean={np.mean(nv_scores):.4f}, std={np.std(nv_scores):.4f}")
+        if weights_path.exists():
+            print(f"[{tag}] YOLO weights loaded: {weights_path.name} (hash={yolo_model_hash[:8]}).")
+        else:
+            print(f"[{tag}] WARNING: YOLO weights not found at {weights_path}. Using base yolov8n.")
 
-    # --- Load / fit YOLO ---
-    yolo_weights = _REPO_ROOT / "weights" / "yolo" / f"{category}_best.pt"
-    # Use trained weights if available, else fall back to base yolov8n
-    model_path = str(yolo_weights) if yolo_weights.exists() else str(_REPO_ROOT / "yolov8n.pt")
     yolo = YOLOBranch(
         model_path=model_path,
-        conf_threshold=float(cfg["yolo"]["conf_threshold"]),
-        iou_threshold=float(cfg["yolo"]["iou_threshold"]),
+        conf_threshold=conf_thr,
+        iou_threshold=iou_thr,
     )
-    if yolo_weights.exists():
-        if not quiet:
-            print(f"[{category}] YOLO weights loaded: {yolo_weights.name}.")
-    else:
-        if not quiet:
-            print(f"[{category}] WARNING: YOLO weights not found at {yolo_weights}. Using base yolov8n.")
-
-    # --- Build shift grid ---
-    shift_grid = _get_shift_grid(cfg)
-    if not quiet:
-        print(f"[{category}] Shift grid: {len(shift_grid)} combinations "
-              f"({len(set(s for s,_ in shift_grid))} shifts × levels).")
-
-    # --- Collect val + test images ---
-    eval_items = []
-    for item in split_data.get("val", []):
-        item = dict(item, split="val")
-        eval_items.append(item)
-    for item in split_data.get("test", []):
-        item = dict(item, split="test")
-        eval_items.append(item)
 
     if not quiet:
-        print(f"[{category}] Evaluating {len(eval_items)} images × {len(shift_grid)} shift combos "
-              f"= {len(eval_items) * len(shift_grid)} rows.")
+        print(f"[{tag}] Computing normal_val calibration statistics...")
+    nv_scores, nv_embeddings = _compute_normal_val_stats(pc, split_data)
+    if not quiet:
+        print(f"[{tag}] normal_val: {len(nv_scores)} scores, mean={np.mean(nv_scores):.4f}, std={np.std(nv_scores):.4f}")
+
+    cache_dir = res_dir / "cache" / "feature_table" / tag
+    if not quiet:
+        print(f"[{tag}] Evaluating {len(eval_items)} images × {len(shift_grid)} shift combos = {expected_rows} rows.")
 
     rows: List[Dict[str, Any]] = []
     t0 = time.perf_counter()
@@ -236,11 +250,19 @@ def process_category(
     for shift_name, level in shift_grid:
         for item in eval_items:
             img_path_str = str(_REPO_ROOT / item["image"])
-            image_id = item["image"]  # relative path as ID
+            image_id = item["image"]
 
-            cache_key = _row_cache_key(category, image_id, shift_name, level)
+            cache_key = _row_cache_key(
+                category=category,
+                seed=seed,
+                split_hash=split_hash,
+                pc_model_hash=pc_model_hash,
+                yolo_model_hash=yolo_model_hash,
+                image_id=image_id,
+                shift_name=shift_name,
+                level=level,
+            )
 
-            # Try row cache first (unless --force)
             if not force:
                 cached = _load_row_cache(cache_dir, cache_key)
                 if cached is not None:
@@ -248,7 +270,6 @@ def process_category(
                     n_cached += 1
                     continue
 
-            # Load + shift image
             img = _load_image(img_path_str)
             if img is None:
                 if not quiet:
@@ -256,8 +277,6 @@ def process_category(
                 continue
 
             shifted = _apply_shift_safe(img, shift_name, level, seed)
-
-            # Branch inference
             yolo_pred = yolo.predict(shifted)
             pc_pred = pc.predict(shifted)
 
@@ -285,97 +304,119 @@ def process_category(
             rows.append(row)
             n_computed += 1
 
+    # Save per-(category, seed) parquet + hash manifest
+    per_parquet.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(rows), str(per_parquet), compression="snappy")
+    with open(per_meta, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "category": category,
+                "seed": int(seed),
+                "split_hash": split_hash,
+                "pc_model_hash": pc_model_hash,
+                "yolo_model_hash": yolo_model_hash,
+                "row_count": len(rows),
+            },
+            f,
+            indent=2,
+        )
+
     elapsed = time.perf_counter() - t0
-    expected_rows = len(eval_items) * len(shift_grid)
     if not quiet:
-        print(f"[{category}] Done: {len(rows)}/{expected_rows} rows "
-              f"({n_cached} cached, {n_computed} computed) in {elapsed:.1f}s.")
+        print(
+            f"[{tag}] Done: {len(rows)}/{expected_rows} rows "
+            f"({n_cached} cached, {n_computed} computed) in {elapsed:.1f}s -> {per_parquet.name}"
+        )
 
     return rows
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build OmniInspect-AI feature table.")
+    parser = argparse.ArgumentParser(description="Build OmniInspect-AI feature tables per (category, seed).")
     parser.add_argument(
-        "--categories", nargs="+", default=["bottle"],
-        help="Categories to include (default: bottle)."
+        "--categories",
+        nargs="+",
+        default=None,
+        help="Categories to include (default: dataset.eval_categories from config.yaml).",
     )
     parser.add_argument(
-        "--force", action="store_true",
-        help="Recompute all rows, ignoring the row cache."
+        "--seeds",
+        nargs="+",
+        type=int,
+        default=None,
+        help="Seeds to include (default: system.seeds from config.yaml).",
     )
+    parser.add_argument("--force", action="store_true", help="Recompute all rows, ignoring caches.")
+    parser.add_argument("--skip-existing", action="store_true", help="Skip completed parquet files if hashes match.")
     parser.add_argument(
-        "--output", default="results/feature_table.parquet",
-        help="Output parquet file path."
+        "--output",
+        default="results/feature_table.parquet",
+        help="Combined output parquet file path.",
     )
     args = parser.parse_args()
 
     cfg = _load_config()
-    all_rows: List[Dict[str, Any]] = []
+    categories = args.categories or cfg.get("dataset", {}).get("eval_categories", ["bottle", "hazelnut", "tile"])
+    seeds = args.seeds or cfg.get("system", {}).get("seeds", [42])
+    res_dir = _REPO_ROOT / cfg.get("paths", {}).get("results_dir", "results")
 
-    for cat in args.categories:
-        print(f"\n{'='*60}")
-        print(f"Category: {cat}")
-        print("=" * 60)
-        rows = process_category(cat, cfg, force=args.force)
-        all_rows.extend(rows)
+    all_rows: List[Dict[str, Any]] = []
+    for cat in categories:
+        for seed in seeds:
+            print(f"\n{'='*60}")
+            print(f"Category: {cat} | Seed: {seed}")
+            print("=" * 60)
+            rows = process_category_seed(
+                cat,
+                seed,
+                cfg,
+                force=args.force,
+                skip_existing=args.skip_existing,
+                results_dir=res_dir,
+            )
+            all_rows.extend(rows)
 
     if not all_rows:
         print("No rows produced. Check that splits and images exist.")
         sys.exit(1)
 
-    # --- Write parquet ---
     out_path = _REPO_ROOT / args.output
     out_path.parent.mkdir(parents=True, exist_ok=True)
     table = pa.Table.from_pylist(all_rows)
     pq.write_table(table, str(out_path), compression="snappy")
 
-    # --- Summary table ---
     print(f"\n{'='*70}")
-    print(f"OmniInspect-AI Feature Table Summary")
+    print("OmniInspect-AI Feature Table Summary")
     print("=" * 70)
-    print(f"Output : {out_path}")
-    print(f"Total rows : {len(all_rows)}")
-    print(f"Columns    : {len(table.schema)}")
-    print(f"Schema     : {', '.join(table.schema.names)}")
+    print(f"Combined Output : {out_path}")
+    print(f"Total rows      : {len(all_rows)}")
+    print(f"Columns         : {len(table.schema)}")
     print()
 
-    # Row count per category × split
-    import collections
-    counter = collections.Counter(
-        (r["category"], r["split"]) for r in all_rows
-    )
-    print(f"{'Category':<14} {'Split':<8} {'Rows':>8}")
-    print("-" * 32)
-    for (cat, split), cnt in sorted(counter.items()):
-        print(f"{cat:<14} {split:<8} {cnt:>8}")
+    counter = collections.Counter((r["category"], r["seed"], r["split"]) for r in all_rows)
+    print(f"{'Category':<12} {'Seed':<6} {'Split':<8} {'Rows':>8}")
+    print("-" * 38)
+    for (cat, sd, split), cnt in sorted(counter.items()):
+        print(f"{cat:<12} {sd:<6} {split:<8} {cnt:>8}")
 
-    # Row count verification
-    print()
     shift_grid_len = len(_get_shift_grid(cfg))
-    print("Row-count verification (expected = #eval_images × #shift_combos):")
-    print("-" * 50)
+    splits_dir = _REPO_ROOT / cfg.get("paths", {}).get("splits_dir", "splits")
+    print("\nRow-count verification:")
     all_ok = True
-    for cat in args.categories:
-        split_data = _load_split(cat)
-        n_eval = len(split_data.get("val", [])) + len(split_data.get("test", []))
-        expected = n_eval * shift_grid_len
-        actual = sum(1 for r in all_rows if r["category"] == cat)
-        status = "OK" if actual == expected else "MISMATCH"
-        if status == "MISMATCH":
-            all_ok = False
-        print(f"  {cat:<14}: expected {expected:>5}, got {actual:>5}  [{status}]")
+    for cat in categories:
+        for seed in seeds:
+            sp, _ = load_split_with_hash(cat, seed, splits_dir=splits_dir, verify_hash=True)
+            n_eval = len(sp.get("val", [])) + len(sp.get("test", []))
+            expected = n_eval * shift_grid_len
+            actual = sum(1 for r in all_rows if r["category"] == cat and int(r["seed"]) == int(seed))
+            status = "OK" if actual == expected else "MISMATCH"
+            if status == "MISMATCH":
+                all_ok = False
+            print(f"  {cat}_seed{seed:<5}: expected {expected:>5}, got {actual:>5}  [{status}]")
 
-    print()
-    if all_ok:
-        print("✓ All row counts match.")
-    else:
-        print("✗ Row count mismatch — check warnings above.")
+    if not all_ok:
         sys.exit(1)
+    print("\n[OK] All row counts verified.")
 
 
 if __name__ == "__main__":

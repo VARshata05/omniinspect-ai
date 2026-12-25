@@ -1,25 +1,7 @@
 """Master experiment runner and visual analysis generator for OmniInspect-AI (Prompt 8).
 
-Loops over categories, seeds, and the full shift grid.
-Saves all benchmark metrics with bootstrap 95% confidence intervals to CSV files:
-  - results/benchmark_metrics.csv
-  - results/risk_coverage.csv
-  - results/ablation.csv
-
-Generates publication-quality figures and tables strictly from the CSVs:
-  - (a) results/figures/auroc_vs_severity.png
-  - (b) results/figures/fpr_vs_severity.png
-  - (c) results/figures/risk_coverage_curves.png
-  - (d) results/figures/ablation_condition_features.png
-  - (e) results/tables/benchmark_summary.md & .tex
-
-Usage
------
-  # Full benchmark run:
-  python scripts/run_all.py --categories bottle --seeds 42 --n_bootstraps 500
-
-  # Regenerate figures strictly from CSVs alone:
-  python scripts/run_all.py --figures_only
+Loops over categories, seeds, and the full shift grid (resumable per combo).
+Saves per-(category, seed) and aggregated CSVs, then generates figures & tables.
 """
 
 from __future__ import annotations
@@ -28,6 +10,8 @@ import argparse
 import os
 import sys
 from pathlib import Path
+
+import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
@@ -38,17 +22,23 @@ from src.eval import generate_all_figures_and_tables, run_experiment_suite
 
 
 def main() -> None:
+    with open(_REPO_ROOT / "configs" / "config.yaml", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+
+    default_cats = cfg.get("dataset", {}).get("eval_categories", ["bottle", "hazelnut", "tile"])
+    default_seeds = cfg.get("system", {}).get("seeds", [42, 123, 456])
+
     parser = argparse.ArgumentParser(description="OmniInspect-AI Master Experiment Runner.")
     parser.add_argument(
-        "--categories", nargs="+", default=["bottle"], help="Categories to benchmark (default: bottle)."
+        "--categories", nargs="+", default=default_cats, help="Categories to benchmark."
     )
     parser.add_argument(
-        "--seeds", nargs="+", type=int, default=[42], help="Random seeds (default: 42)."
+        "--seeds", nargs="+", type=int, default=default_seeds, help="Random seeds."
     )
     parser.add_argument(
         "--feature_table",
         default="results/feature_table.parquet",
-        help="Path to feature table parquet file.",
+        help="Fallback combined feature table parquet file.",
     )
     parser.add_argument(
         "--output_dir", default="results", help="Directory where CSVs, figures, and tables are saved."
@@ -58,6 +48,11 @@ def main() -> None:
         type=int,
         default=500,
         help="Number of bootstrap resamples for 95%% confidence intervals (default: 500).",
+    )
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Skip completed (category, seed) CSVs on resume.",
     )
     parser.add_argument(
         "--figures_only",
@@ -71,27 +66,22 @@ def main() -> None:
     ft_path = _REPO_ROOT / args.feature_table
 
     print("\n" + "=" * 80)
-    print("OmniInspect-AI: Master Experiment Runner (Prompt 8)")
+    print("OmniInspect-AI: Master Experiment Runner (Base-v1)")
     print("=" * 80)
 
     if not args.figures_only:
-        if not ft_path.exists():
-            print(f"Error: Feature table not found at {ft_path}.")
-            print("Please run scripts/build_feature_table.py first.")
-            sys.exit(1)
-
         print(f"Categories   : {args.categories}")
         print(f"Seeds        : {args.seeds}")
         print(f"Bootstraps   : {args.n_bootstraps} iterations (95% CI)")
-        print(f"Feature Table: {ft_path}")
         print(f"Output Dir   : {output_dir}")
 
         run_experiment_suite(
-            feature_table_path=ft_path,
+            feature_table_path_arg=ft_path if ft_path.exists() else None,
             output_dir=output_dir,
             categories=args.categories,
             seeds=args.seeds,
             n_bootstraps=args.n_bootstraps,
+            skip_existing=args.skip_existing,
         )
 
     print("\n--- Generating Publication Figures & Tables from CSVs Alone ---")
@@ -108,4 +98,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
