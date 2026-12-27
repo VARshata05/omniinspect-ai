@@ -100,10 +100,29 @@ python scripts/evaluate_triage.py --category bottle
 # Step 7: Run full benchmark runner with 95% bootstrap confidence intervals (500 resamples)
 python scripts/run_all.py --categories bottle --seeds 42 --n_bootstraps 500
 
+# Optional: Include Phase 2 evaluations (condition correction + feedback CV) in one command
+python scripts/run_all.py --categories bottle --seeds 42 --n_bootstraps 500 --phase2
+
 # Step 8: Regenerate publication figures and summary tables strictly from CSVs alone
 python scripts/plot_figures.py
 python scripts/generate_summary_md.py
 ```
+
+### Phase 2 Features (Optional, Disabled by Default)
+
+- **Feature 2 — Automatic Image-Condition Correction (`condition_correction:`)**:
+  - Repairs mild/moderate brightness, glare, low contrast, and focus blur before inference (`src/preprocessing/condition_corrector.py`), while bypassing severe degradations and enforcing strict safety guards (nominal recovery, non-increased PatchCore embedding distance, and SSIM/histogram guard).
+  ```powershell
+  python scripts/eval_correction.py --category bottle
+  python scripts/benchmark_latency.py --category bottle --runs 20 --warmup 5 --compare-correction
+  ```
+- **Feature 1 — Reviewer Feedback on Heatmaps (`feedback:`)**:
+  - Collects 4×4 quadrant feedback on `REVIEW` items in the Streamlit dashboard (`data/feedback/feedback.parquet`), trains an XGBoost multiclass classifier with mutual-information top-$\sqrt{N}$ feature selection reusing PatchCore's ResNet-18 backbone, and displays Original vs. Adapted heatmaps side by side without ever modifying fused scores or triage decisions.
+  ```powershell
+  python scripts/simulate_feedback.py --category bottle --overwrite
+  python scripts/train_feedback_model.py --category bottle
+  ```
+  See [docs/phase2_features.md](docs/phase2_features.md) for detailed configuration keys, tables, and limitations.
 
 ### 4. Interactive Applications
 
@@ -133,6 +152,9 @@ python scripts/live_demo.py --source 0 --process-every 2 --max-frames 10 --headl
 Measure hardware latencies and memory footprint:
 ```powershell
 python scripts/benchmark_latency.py --category bottle --runs 30 --warmup 5
+
+# Include condition correction OFF vs ON comparison
+python scripts/benchmark_latency.py --category bottle --runs 20 --warmup 5 --compare-correction
 ```
 
 ---
@@ -172,6 +194,14 @@ triage:
   max_accepted_defect_rate: 0.02    # At most 2.0% defective escapes among ACCEPT
   min_rejected_precision: 0.90      # At least 90.0% precision among REJECT
   embedding_cutoff_percentile: 95.0 # Validation manifold cutoff forcing REVIEW
+
+condition_correction:
+  enabled: false                    # Feature 2 off by default; preserves baseline behavior
+
+feedback:
+  enabled: false                    # Feature 1 off by default; display-only heatmap adaptation
+  grid_size: 4
+  min_samples: 50
 ```
 
 ---

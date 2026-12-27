@@ -26,6 +26,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from src.app.inspector import InspectionPipeline
 from src.eval.latency import (
+    benchmark_correction_comparison,
     benchmark_pipeline_latency,
     get_cpu_info,
     get_model_file_sizes,
@@ -72,6 +73,11 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default=str(_REPO_ROOT / "results" / "tables" / "latency_summary.md"),
         help="Destination path for formatted Markdown summary.",
+    )
+    parser.add_argument(
+        "--compare-correction",
+        action="store_true",
+        help="Also benchmark and report end-to-end latency with condition correction OFF vs ON.",
     )
     return parser.parse_args()
 
@@ -173,6 +179,48 @@ def main() -> int:
     )
     print(f"\nSaved CSV results to: {csv_p}")
     print(f"Saved Markdown summary to: {md_p}")
+
+    # 9. Optional Feature 2 Correction Latency Comparison (OFF vs ON)
+    if args.compare_correction:
+        print("\n" + "-" * 88)
+        print("Condition Correction Latency Comparison (OFF vs ON)")
+        print("-" * 88)
+        cmp_res = benchmark_correction_comparison(
+            pipeline=pipeline,
+            clean_image=img_rgb,
+            num_warmup=min(3, args.warmup),
+            num_runs=min(15, args.runs),
+        )
+        rows_cmp = [
+            ("Clean (Correction OFF)", cmp_res["clean_off"]),
+            ("Clean (Correction ON - Nominal Bypass)", cmp_res["clean_on"]),
+            ("Mild Gamma Shift (Correction OFF)", cmp_res["degraded_off"]),
+            ("Mild Gamma Shift (Correction ON - Active)", cmp_res["degraded_on"]),
+        ]
+        print(f"{'Condition & Setting':<44} | {'Median (ms)':<12} | {'95th Pct (ms)':<14} | {'FPS':<8}")
+        print("-" * 88)
+        for lbl, m in rows_cmp:
+            print(f"{lbl:<44} | {m['median_ms']:<12.2f} | {m['p95_ms']:<14.2f} | {m['measured_fps']:<8.1f}")
+        print("-" * 88)
+        print(f"  Clean overhead    : {cmp_res['clean_overhead_ms']:+.2f} ms")
+        print(f"  Degraded overhead : {cmp_res['degraded_overhead_ms']:+.2f} ms")
+
+        cmp_csv = _REPO_ROOT / "results" / "latency_correction_comparison.csv"
+        lines = ["regime,setting,median_ms,p95_ms,mean_ms,std_ms,measured_fps"]
+        for regime, setting, key in [
+            ("clean", "off", "clean_off"),
+            ("clean", "on", "clean_on"),
+            ("gamma_lvl2", "off", "degraded_off"),
+            ("gamma_lvl2", "on", "degraded_on"),
+        ]:
+            m = cmp_res[key]
+            lines.append(
+                f"{regime},{setting},{m['median_ms']:.2f},{m['p95_ms']:.2f},"
+                f"{m['mean_ms']:.2f},{m['std_ms']:.2f},{m['measured_fps']:.2f}"
+            )
+        cmp_csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"Saved Correction Latency CSV to: {cmp_csv}")
+
     print("=" * 80)
     return 0
 

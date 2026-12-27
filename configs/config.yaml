@@ -187,4 +187,49 @@ triage:
   max_accepted_defect_rate: 0.02      # at most 2% of accepted items are defective (Prompt 7)
   min_rejected_precision: 0.90        # rejected items have at least 90% precision (Prompt 7)
   embedding_cutoff_percentile: 95.0   # validation-derived cutoff for embedding-distance condition score
+  embedding_cutoff: 0.25              # Clean baseline manifold drift floor covering val-to-test variance
+
+# Feature 2: Automatic image-condition correction before inference
+condition_correction:
+  enabled: false                      # Off by default so baseline behavior is unchanged; enabled explicitly by scripts/UI
+  nominal_ranges:
+    min_brightness: 0.45              # Minimum nominal Rec.601 luminance [0, 1]
+    max_brightness: 0.80              # Maximum nominal Rec.601 luminance [0, 1]
+    min_contrast: 0.25                # Minimum nominal luminance std-dev [0, 1]
+    min_blur_laplacian_var: 8.0       # Minimum nominal Laplacian variance focus measure
+  severity_cutoffs:
+    # Beyond these bounds (e.g., Level 4 brightness ~0.13-0.25 or extreme OOD), skip correction -> REVIEW
+    min_brightness: 0.25
+    max_brightness: 0.85
+    min_contrast: 0.12
+    min_blur_laplacian_var: 1.5
+    max_embedding_distance_ratio: 3.5 # Severe OOD cutoff multiplier on embedding_cutoff
+  gamma:
+    target_brightness: 0.54           # Val-calibrated clean target luminance
+    min_gamma: 0.65                   # Lower clamp (glare darkening limit)
+    max_gamma: 1.75                   # Upper clamp (low-light brightening limit)
+  clahe:
+    clip_limit: 1.5                   # CLAHE clip limit applied on LAB L-channel
+    max_clip_limit: 2.0               # Hard cap on CLAHE clip limit
+    tile_grid_size: [8, 8]
+  sharpen:
+    target_blur_laplacian_var: 30.0   # Target Laplacian variance for unsharp strength scaling
+    max_strength: 0.80                # Hard cap on unsharp mask blend strength
+    kernel_size: 5                    # Gaussian blur kernel size for unsharp mask
+  safety:
+    min_ssim: 0.60                    # Minimum SSIM between original and corrected image
+    max_hist_distance: 0.55           # Maximum Bhattacharyya histogram distance [0, 1]
+
+# Feature 1: Reviewer feedback on heatmaps (adaptive explanations — display only)
+feedback:
+  enabled: false                      # Off by default so baseline behavior is unchanged; enabled explicitly by scripts/UI
+  grid_size: 4                        # 4x4 grid of quadrants Q(row, col)
+  min_samples: 50                     # Cold-start guard: minimum labeled quadrant records required to activate
+  model_path: "artifacts/feedback_xgb.joblib"   # Trained XGBoost + MI selector artifact
+  store_path: "data/feedback/feedback.parquet"  # Append-safe feedback store
+  cv_folds: 3                         # Stratified k-fold CV for AUC-ROC evaluation
+  suppress_factor: 0.0                # Multiplier for 'Remove' (-1) quadrants
+  emphasize_factor: 1.5               # Multiplier for 'Emphasize' (+1) quadrants
+
+
 

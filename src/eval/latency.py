@@ -88,6 +88,7 @@ def benchmark_pipeline_latency(
     image: np.ndarray,
     num_warmup: int = 5,
     num_runs: int = 30,
+    enable_correction: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Profile CPU latency across all branches and the unified pipeline.
 
@@ -96,6 +97,7 @@ def benchmark_pipeline_latency(
         image: RGB uint8 numpy array of shape (H, W, 3).
         num_warmup: Warmup iterations to prime PyTorch threadpool & CPU caches.
         num_runs: Number of timed repetitions to compute statistics.
+        enable_correction: Optional override for `condition_correction.enabled`.
 
     Returns:
         Dictionary containing per-stage latencies (median, p95, mean, std, fps),
@@ -108,7 +110,7 @@ def benchmark_pipeline_latency(
 
     # Warmup runs
     for _ in range(max(1, num_warmup)):
-        pipeline.inspect(image)
+        pipeline.inspect(image, enable_correction=enable_correction)
 
     yolo_latencies: List[float] = []
     pc_latencies: List[float] = []
@@ -118,7 +120,7 @@ def benchmark_pipeline_latency(
     for _ in range(num_runs):
         # 1. Total end-to-end inspection
         t_tot_start = time.perf_counter()
-        pipeline.inspect(image)
+        pipeline.inspect(image, enable_correction=enable_correction)
         t_tot_end = time.perf_counter()
         total_latencies.append((t_tot_end - t_tot_start) * 1000.0)
 
@@ -293,4 +295,55 @@ def save_latency_results(
 
     md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     return csv_path, md_path
+
+
+def benchmark_correction_comparison(
+    pipeline: InspectionPipeline,
+    clean_image: np.ndarray,
+    degraded_image: Optional[np.ndarray] = None,
+    num_warmup: int = 3,
+    num_runs: int = 15,
+) -> Dict[str, Any]:
+    """Compare end-to-end CPU latency with condition correction OFF vs ON.
+
+    Measures both clean (nominal bypass) and mildly degraded (active correction)
+    inputs so overhead is reported transparently for both regimes.
+    """
+    from src.shifts import apply_shift
+
+    if degraded_image is None:
+        degraded_image = apply_shift(clean_image, "gamma", 2)
+
+    off_clean = benchmark_pipeline_latency(
+        pipeline, clean_image, num_warmup=num_warmup, num_runs=num_runs, enable_correction=False
+    )
+    on_clean = benchmark_pipeline_latency(
+        pipeline, clean_image, num_warmup=num_warmup, num_runs=num_runs, enable_correction=True
+    )
+    off_deg = benchmark_pipeline_latency(
+        pipeline, degraded_image, num_warmup=num_warmup, num_runs=num_runs, enable_correction=False
+    )
+    on_deg = benchmark_pipeline_latency(
+        pipeline, degraded_image, num_warmup=num_warmup, num_runs=num_runs, enable_correction=True
+    )
+
+    return {
+        "clean_off": off_clean["stages"]["total_pipeline"],
+        "clean_on": on_clean["stages"]["total_pipeline"],
+        "degraded_off": off_deg["stages"]["total_pipeline"],
+        "degraded_on": on_deg["stages"]["total_pipeline"],
+        "clean_overhead_ms": round(
+            on_clean["stages"]["total_pipeline"]["median_ms"]
+            - off_clean["stages"]["total_pipeline"]["median_ms"],
+            2,
+        ),
+        "degraded_overhead_ms": round(
+            on_deg["stages"]["total_pipeline"]["median_ms"]
+            - off_deg["stages"]["total_pipeline"]["median_ms"],
+            2,
+        ),
+        "num_runs": num_runs,
+        "num_warmup": num_warmup,
+    }
+
 

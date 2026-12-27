@@ -18,6 +18,9 @@ Usage
   # Full benchmark run:
   python scripts/run_all.py --categories bottle --seeds 42 --n_bootstraps 500
 
+  # Full benchmark + Phase 2 evaluations (Feature 2 correction + Feature 1 feedback):
+  python scripts/run_all.py --categories bottle --seeds 42 --n_bootstraps 500 --phase2
+
   # Regenerate figures strictly from CSVs alone:
   python scripts/run_all.py --figures_only
 """
@@ -34,6 +37,9 @@ sys.path.insert(0, str(_REPO_ROOT))
 
 os.environ.setdefault("MPLCONFIGDIR", str(_REPO_ROOT / "results" / ".matplotlib"))
 
+from scripts.eval_correction import evaluate_condition_correction
+from scripts.simulate_feedback import simulate_feedback
+from scripts.train_feedback_model import train_and_save_feedback_model
 from src.eval import generate_all_figures_and_tables, run_experiment_suite
 
 
@@ -63,6 +69,11 @@ def main() -> None:
         "--figures_only",
         action="store_true",
         help="Skip model evaluation; regenerate all figures and tables strictly from existing CSVs.",
+    )
+    parser.add_argument(
+        "--phase2",
+        action="store_true",
+        help="Also run Phase 2 evaluations (Feature 2 condition correction + Feature 1 feedback CV).",
     )
     args = parser.parse_args()
 
@@ -101,6 +112,23 @@ def main() -> None:
     for name, path in generated.items():
         size_kb = path.stat().st_size / 1024
         print(f"  [{name:<28}] -> {path.relative_to(_REPO_ROOT)} ({size_kb:.1f} KB)")
+
+    if args.phase2:
+        print("\n--- Running Phase 2 Evaluations (Feature 2 & Feature 1) ---")
+        for cat in args.categories:
+            corr_df = evaluate_condition_correction(category=cat)
+            print(
+                f"  [Feature 2: {cat}] Correction eval saved -> results/correction_eval.csv "
+                f"({len(corr_df)} rows), results/figures/correction_before_after.png"
+            )
+            sim_summary = simulate_feedback(category=cat, overwrite=True)
+            fb_report = train_and_save_feedback_model(category=cat)
+            auc_val = fb_report.get("cv_auc_roc")
+            auc_str = f"{auc_val:.4f}" if auc_val is not None else "N/A"
+            print(
+                f"  [Feature 1: {cat}] Simulated {sim_summary['num_records_written']} samples -> "
+                f"CV AUC-ROC={auc_str}, saved results/feedback_eval.json"
+            )
 
     print("\n[SUCCESS] Experiment runner complete. All figures and tables verified.")
     print("=" * 80 + "\n")
