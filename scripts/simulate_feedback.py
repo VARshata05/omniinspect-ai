@@ -28,6 +28,11 @@ if str(_REPO_ROOT) not in sys.path:
 
 from src.feedback import FeedbackStore, load_feedback_config, split_into_quadrant_boxes
 from src.patchcore_branch import PatchCore
+from src.utils.artifacts import (
+    compute_patchcore_config_hash,
+    load_split_with_hash,
+    resolve_patchcore_cache_file,
+)
 
 
 def _load_mask_for_image(image_rel_path: str, category: str, target_hw: Tuple[int, int]) -> np.ndarray:
@@ -69,9 +74,12 @@ def simulate_feedback(
     grid_size = int(fb_cfg.get("grid_size", 4))
     store_path = output_path or (_REPO_ROOT / fb_cfg.get("store_path", "data/feedback/feedback.parquet"))
 
-    split_file = _REPO_ROOT / "splits" / f"{category}.json"
-    with open(split_file, "r", encoding="utf-8") as f:
-        split_data = json.load(f)
+    split_data, split_hash = load_split_with_hash(
+        category=category,
+        seed=int(seed),
+        splits_dir=_REPO_ROOT / "splits",
+        verify_hash=True,
+    )
 
     test_images = {x["image"] for x in split_data.get("test", [])}
 
@@ -100,13 +108,35 @@ def simulate_feedback(
 
     pc_cfg = cfg.get("patchcore", {})
     backbone = pc_cfg.get("backbone", "resnet18")
+    layers = list(pc_cfg.get("layers", ["layer2", "layer3"]))
     coreset_ratio = float(pc_cfg.get("coreset_sampling_ratio", 0.10))
+    num_neighbors = int(pc_cfg.get("num_neighbors", 3))
     cache_dir = _REPO_ROOT / "results" / "cache" / "patchcore"
-    cache_file = cache_dir / f"{category}_{backbone}_ratio{int(coreset_ratio * 100)}.pt"
+    cfg_hash = compute_patchcore_config_hash(
+        backbone_name=backbone,
+        layers=layers,
+        coreset_sampling_ratio=coreset_ratio,
+        num_neighbors=num_neighbors,
+        seed=int(seed),
+        pretrained=True,
+    )
+    cache_file = resolve_patchcore_cache_file(
+        category=category,
+        seed=int(seed),
+        backbone_name=backbone,
+        coreset_sampling_ratio=coreset_ratio,
+        split_hash=split_hash,
+        model_cfg_hash=cfg_hash,
+        cache_dir=cache_dir,
+    )
 
-    pc = PatchCore(backbone_name=backbone, cache_dir=str(cache_dir), device="cpu")
-    if not pc.load_memory_bank(cache_file):
-        raise FileNotFoundError(f"PatchCore cache file not found: {cache_file}")
+    pc = PatchCore(backbone_name=backbone, layers=layers, cache_dir=str(cache_dir), seed=int(seed), device="cpu")
+    if not pc.load_memory_bank(
+        cache_file,
+        expected_split_hash=split_hash or None,
+        expected_model_config_hash=cfg_hash,
+    ):
+        raise FileNotFoundError(f"PatchCore cache file not found or hash mismatch: {cache_file}")
 
     rng = np.random.default_rng(seed)
     reviewer_styles = [

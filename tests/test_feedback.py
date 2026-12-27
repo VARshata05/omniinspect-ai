@@ -266,18 +266,19 @@ class TestFeedbackPipelineInvariants:
             pipeline.feedback_model = orig_model
 
     def test_no_test_split_leakage_in_simulation_and_training(self, tmp_path: Path):
-        split_file = _REPO_ROOT / "splits" / "bottle.json"
-        if not split_file.exists():
-            pytest.skip("splits/bottle.json not found")
+        from src.utils.artifacts import load_split_with_hash
 
-        with open(split_file, "r", encoding="utf-8") as f:
-            split_data = json.load(f)
+        split_file = _REPO_ROOT / "splits" / "bottle_seed42.json"
+        if not split_file.exists():
+            pytest.skip("splits/bottle_seed42.json not found")
+
+        split_data, _ = load_split_with_hash("bottle", seed=42, splits_dir=_REPO_ROOT / "splits", verify_hash=True)
         test_imgs = {x["image"] for x in split_data.get("test", [])}
         assert len(test_imgs) > 0
 
         # 1. Simulation only uses train/val
         sim_pq = tmp_path / "sim_feedback.parquet"
-        simulate_feedback(category="bottle", output_path=sim_pq, overwrite=True)
+        simulate_feedback(category="bottle", seed=42, output_path=sim_pq, overwrite=True)
         sim_df = FeedbackStore(sim_pq).load()
         assert set(sim_df["image_id"].unique()).isdisjoint(test_imgs)
         assert bool(sim_df["is_simulated"].all())
@@ -291,4 +292,4 @@ class TestFeedbackPipelineInvariants:
             is_simulated=False,
         )
         with pytest.raises(AssertionError, match="DATA LEAKAGE DETECTED"):
-            build_feedback_training_data(category="bottle", store_path=leaked_pq)
+            build_feedback_training_data(category="bottle", seed=42, store_path=leaked_pq)

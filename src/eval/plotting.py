@@ -60,7 +60,12 @@ def plot_auroc_vs_severity(df_metrics: pd.DataFrame, output_path: Path) -> Path:
             "logistic_regression_branch",
             "logistic_regression_branch_condition",
         ]:
-            m_sub = sub[sub["method"] == m_name].sort_values("shift_level")
+            m_sub = (
+                sub[sub["method"] == m_name]
+                .groupby("shift_level", as_index=False)[["auroc_mean", "auroc_ci_low", "auroc_ci_high"]]
+                .mean()
+                .sort_values("shift_level")
+            )
             if len(m_sub) == 0:
                 continue
 
@@ -112,7 +117,12 @@ def plot_fpr_vs_severity(df_metrics: pd.DataFrame, output_path: Path) -> Path:
             "logistic_regression_branch",
             "logistic_regression_branch_condition",
         ]:
-            m_sub = sub[sub["method"] == m_name].sort_values("shift_level")
+            m_sub = (
+                sub[sub["method"] == m_name]
+                .groupby("shift_level", as_index=False)[["fpr_mean", "fpr_ci_low", "fpr_ci_high"]]
+                .mean()
+                .sort_values("shift_level")
+            )
             if len(m_sub) == 0:
                 continue
 

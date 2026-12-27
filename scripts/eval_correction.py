@@ -44,6 +44,7 @@ from src.feature_table import build_row
 from src.fusion import LogisticRegressionBranchConditionFusion
 from src.shifts import apply_shift
 from src.triage import TriagePolicy, compute_triage_metrics
+from src.utils.artifacts import feature_table_path as seeded_feature_table_path, load_split_with_hash
 
 
 def _load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
@@ -231,6 +232,7 @@ def plot_correction_comparison(df: pd.DataFrame, output_path: Path) -> Path:
 
 def evaluate_condition_correction(
     category: str = "bottle",
+    seed: Optional[int] = None,
     shifts: Optional[List[str]] = None,
     levels: Optional[List[int]] = None,
     embedding_cutoff: Optional[float] = None,
@@ -239,10 +241,13 @@ def evaluate_condition_correction(
 ) -> pd.DataFrame:
     """Run shift-level evaluation of condition correction OFF vs ON on test split only."""
     cfg = _load_config()
-    seed = int(cfg["system"]["seed"])
-    split_file = _REPO_ROOT / "splits" / f"{category}.json"
-    with open(split_file, "r", encoding="utf-8") as f:
-        split_data = yaml.safe_load(f) if split_file.suffix == ".yaml" else __import__("json").load(f)
+    resolved_seed = int(seed if seed is not None else cfg["system"]["seed"])
+    split_data, _ = load_split_with_hash(
+        category=category,
+        seed=resolved_seed,
+        splits_dir=_REPO_ROOT / "splits",
+        verify_hash=True,
+    )
 
     # Strict zero-leakage: evaluate ONLY on test split
     test_items: List[Dict[str, Any]] = split_data.get("test", [])
@@ -250,13 +255,17 @@ def evaluate_condition_correction(
     test_images = {x["image"] for x in test_items}
     assert val_images.isdisjoint(test_images), "Data leakage between val and test splits!"
 
+    seeded_ft = seeded_feature_table_path(
+        category=category, seed=resolved_seed, results_dir=_REPO_ROOT / "results"
+    )
+    ft_file = seeded_ft if seeded_ft.exists() else (_REPO_ROOT / "results" / "feature_table.parquet")
     fusion_model, policy, _ = _calibrate_on_val(
         category=category,
-        feature_table_path=_REPO_ROOT / "results" / "feature_table.parquet",
+        feature_table_path=ft_file,
         cfg=cfg,
     )
 
-    pipeline = InspectionPipeline(category=category)
+    pipeline = InspectionPipeline(category=category, seed=resolved_seed)
     # Use InspectionPipeline's default embedding_cutoff (0.25) unless overridden,
     # keeping policy.embedding_cutoff consistent with InspectionPipeline.
     emb_cutoff = float(embedding_cutoff) if embedding_cutoff is not None else 0.25
@@ -296,7 +305,7 @@ def evaluate_condition_correction(
                 for item in test_items:
                     img_id = item["image"]
                     orig_rgb = clean_images[img_id]
-                    shifted_rgb = apply_shift(orig_rgb, shift_name, level, seed=seed)
+                    shifted_rgb = apply_shift(orig_rgb, shift_name, level, seed=resolved_seed)
 
                     res = pipeline.inspect(
                         image=shifted_rgb,
@@ -312,7 +321,7 @@ def evaluate_condition_correction(
                     row = _result_to_row(
                         item=item,
                         category=category,
-                        seed=seed,
+                        seed=resolved_seed,
                         shift_name=shift_name,
                         level=level,
                         active_image=active_img,
@@ -387,6 +396,7 @@ def main() -> int:
         description="Evaluate Feature 2 automatic image-condition correction (OFF vs ON)."
     )
     parser.add_argument("--category", default="bottle", help="MVTec category (default: bottle).")
+    parser.add_argument("--seed", type=int, default=None, help="Split/model seed (default: config seed).")
     parser.add_argument(
         "--shifts",
         nargs="+",
@@ -414,6 +424,7 @@ def main() -> int:
 
     df = evaluate_condition_correction(
         category=args.category,
+        seed=args.seed,
         shifts=args.shifts,
         levels=args.levels,
         output_csv=Path(args.output_csv),

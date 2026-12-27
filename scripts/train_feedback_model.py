@@ -36,10 +36,16 @@ from src.feedback import (
     load_feedback_config,
 )
 from src.patchcore_branch import PatchCore
+from src.utils.artifacts import (
+    compute_patchcore_config_hash,
+    load_split_with_hash,
+    resolve_patchcore_cache_file,
+)
 
 
 def build_feedback_training_data(
     category: str = "bottle",
+    seed: int = 42,
     store_path: Optional[Path] = None,
     patchcore: Optional[PatchCore] = None,
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
@@ -61,11 +67,15 @@ def build_feedback_training_data(
             "is_simulated": store_meta.get("is_simulated", "unknown"),
         }
 
-    # Zero-leakage check against splits/<category>.json
-    split_file = _REPO_ROOT / "splits" / f"{category}.json"
-    if split_file.exists():
-        with open(split_file, "r", encoding="utf-8") as f:
-            split_data = json.load(f)
+    # Zero-leakage check against splits/<category>_seed<seed>.json
+    split_hash = ""
+    try:
+        split_data, split_hash = load_split_with_hash(
+            category=category,
+            seed=int(seed),
+            splits_dir=_REPO_ROOT / "splits",
+            verify_hash=True,
+        )
         test_images = {x["image"] for x in split_data.get("test", [])}
         fb_images = set(df["image_id"].astype(str).unique())
         leaked = fb_images & test_images
@@ -75,16 +85,40 @@ def build_feedback_training_data(
         assert not (df["split"].astype(str) == "test").any(), (
             "DATA LEAKAGE DETECTED: feedback store contains rows labeled split='test'!"
         )
+    except FileNotFoundError:
+        pass
 
     if patchcore is None:
         pc_cfg = cfg.get("patchcore", {})
         backbone = pc_cfg.get("backbone", "resnet18")
+        layers = list(pc_cfg.get("layers", ["layer2", "layer3"]))
         coreset_ratio = float(pc_cfg.get("coreset_sampling_ratio", 0.10))
+        num_neighbors = int(pc_cfg.get("num_neighbors", 3))
         cache_dir = _REPO_ROOT / "results" / "cache" / "patchcore"
-        cache_file = cache_dir / f"{category}_{backbone}_ratio{int(coreset_ratio * 100)}.pt"
-        patchcore = PatchCore(backbone_name=backbone, cache_dir=str(cache_dir), device="cpu")
-        if not patchcore.load_memory_bank(cache_file):
-            raise FileNotFoundError(f"PatchCore cache file not found: {cache_file}")
+        cfg_hash = compute_patchcore_config_hash(
+            backbone_name=backbone,
+            layers=layers,
+            coreset_sampling_ratio=coreset_ratio,
+            num_neighbors=num_neighbors,
+            seed=int(seed),
+            pretrained=True,
+        )
+        cache_file = resolve_patchcore_cache_file(
+            category=category,
+            seed=int(seed),
+            backbone_name=backbone,
+            coreset_sampling_ratio=coreset_ratio,
+            split_hash=split_hash,
+            model_cfg_hash=cfg_hash,
+            cache_dir=cache_dir,
+        )
+        patchcore = PatchCore(backbone_name=backbone, layers=layers, cache_dir=str(cache_dir), seed=int(seed), device="cpu")
+        if not patchcore.load_memory_bank(
+            cache_file,
+            expected_split_hash=split_hash or None,
+            expected_model_config_hash=cfg_hash,
+        ):
+            raise FileNotFoundError(f"PatchCore cache file not found or hash mismatch: {cache_file}")
 
     # Strictly reuse PatchCore's existing ResNet-18 backbone
     extractor = FeedbackFeatureExtractor(
@@ -139,6 +173,7 @@ def build_feedback_training_data(
 
 def train_and_save_feedback_model(
     category: str = "bottle",
+    seed: Optional[int] = None,
     store_path: Optional[Path] = None,
     model_path: Optional[Path] = None,
     results_path: Optional[Path] = None,
@@ -147,16 +182,18 @@ def train_and_save_feedback_model(
     with open(_REPO_ROOT / "configs" / "config.yaml", "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
-    seed = int(cfg["system"]["seed"])
+    resolved_seed = int(seed if seed is not None else cfg["system"]["seed"])
     fb_cfg = load_feedback_config(_REPO_ROOT / "configs" / "config.yaml")
     min_samples = int(fb_cfg.get("min_samples", 50))
     cv_folds = int(fb_cfg.get("cv_folds", 3))
     out_model = model_path or (_REPO_ROOT / fb_cfg.get("model_path", "artifacts/feedback_xgb.joblib"))
     out_results = results_path or (_REPO_ROOT / "results" / "feedback_eval.json")
 
-    X, y, data_meta = build_feedback_training_data(category=category, store_path=store_path)
+    X, y, data_meta = build_feedback_training_data(
+        category=category, seed=resolved_seed, store_path=store_path
+    )
 
-    model = FeedbackModel(min_samples=min_samples, cv_folds=cv_folds, seed=seed)
+    model = FeedbackModel(min_samples=min_samples, cv_folds=cv_folds, seed=resolved_seed)
     report = model.fit(X, y)
     saved_model = model.save(out_model)
 
@@ -180,6 +217,7 @@ def train_and_save_feedback_model(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train Feature 1 XGBoost heatmap feedback model.")
     parser.add_argument("--category", default="bottle", help="MVTec category (default: bottle).")
+    parser.add_argument("--seed", type=int, default=None, help="Split/model seed (default: config seed).")
     parser.add_argument("--store", default=None, help="Optional override path to feedback.parquet.")
     parser.add_argument("--model-out", default=None, help="Optional override path for model artifact.")
     parser.add_argument(
@@ -191,6 +229,7 @@ def main() -> int:
 
     report = train_and_save_feedback_model(
         category=args.category,
+        seed=args.seed,
         store_path=Path(args.store) if args.store else None,
         model_path=Path(args.model_out) if args.model_out else None,
         results_path=Path(args.results_out),

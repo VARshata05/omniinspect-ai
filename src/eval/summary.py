@@ -66,43 +66,67 @@ def generate_summary_markdown(
 
     total_eval_rows = 0
     categories: List[str] = []
+    seeds_list: List[int] = []
     num_test_images = 0
     num_val_images = 0
     shifts_count = 0
     severities_count = 0
 
+    df_ft = None
     if ft_path.exists():
         try:
             import pyarrow.parquet as pq
             df_ft = pq.read_table(str(ft_path)).to_pandas()
-            total_eval_rows = len(df_ft)
-            categories = sorted([str(c) for c in df_ft["category"].unique()])
-            test_sub = df_ft[df_ft["split"] == "test"]
-            val_sub = df_ft[df_ft["split"] == "val"]
+        except Exception:
+            df_ft = None
+    else:
+        per_pqs = sorted(res_dir.glob("feature_table_*_seed*.parquet"))
+        if per_pqs:
+            try:
+                import pyarrow.parquet as pq
+                df_ft = pd.concat([pq.read_table(str(p)).to_pandas() for p in per_pqs], ignore_index=True)
+            except Exception:
+                df_ft = None
+
+    if df_ft is not None and len(df_ft) > 0:
+        total_eval_rows = len(df_ft)
+        categories = sorted([str(c) for c in df_ft["category"].unique()])
+        if "seed" in df_ft.columns:
+            seeds_list = sorted([int(s) for s in df_ft["seed"].unique()])
+        test_sub = df_ft[df_ft["split"] == "test"]
+        val_sub = df_ft[df_ft["split"] == "val"]
+        if "seed" in df_ft.columns:
+            num_test_images = int(test_sub.groupby(["category", "seed"])["image_id"].nunique().sum()) if len(test_sub) > 0 else 0
+            num_val_images = int(val_sub.groupby(["category", "seed"])["image_id"].nunique().sum()) if len(val_sub) > 0 else 0
+        else:
             num_test_images = len(test_sub["image_id"].unique()) if len(test_sub) > 0 else 0
             num_val_images = len(val_sub["image_id"].unique()) if len(val_sub) > 0 else 0
-            shifts_count = len(df_ft["shift_name"].unique()) if "shift_name" in df_ft.columns else 0
-            severities_count = len(df_ft["shift_level"].unique()) if "shift_level" in df_ft.columns else 0
-        except Exception:
-            pass
+        shifts_count = len(df_ft["shift_name"].unique()) if "shift_name" in df_ft.columns else 0
+        severities_count = len(df_ft["shift_level"].unique()) if "shift_level" in df_ft.columns else 0
 
-    total_unique_images = 0
+    cat_unique_images: Dict[str, int] = {}
     splits_dir = _REPO_ROOT / "splits"
     if splits_dir.exists():
-        for sp_file in sorted(splits_dir.glob("*.json")):
+        sp_files = sorted(splits_dir.glob("*_seed*.json"))
+        if not sp_files:
+            sp_files = sorted(splits_dir.glob("*.json"))
+        for sp_file in sp_files:
             try:
                 with open(sp_file, "r", encoding="utf-8") as f:
                     sp_data = json.load(f)
-                total_unique_images += int(sp_data.get("counts", {}).get("total_unique_images", 0))
+                cat_name = str(sp_data.get("category", sp_file.stem))
+                cat_unique_images[cat_name] = int(sp_data.get("counts", {}).get("total_unique_images", 0))
             except Exception:
                 pass
+    total_unique_images = sum(cat_unique_images.values())
 
     cat_str = ", ".join(categories) if categories else "bottle"
+    seed_str = ", ".join(str(s) for s in seeds_list) if seeds_list else "42"
     eval_images_total = num_test_images + num_val_images
     dataset_summary_line = (
-        f"- **Evaluation Dataset**: MVTec AD (`{cat_str}`), {total_eval_rows:,} full-shift evaluation rows "
-        f"({num_test_images} test images, {eval_images_total} eval images [{num_val_images} val + {num_test_images} test] "
-        f"× {shifts_count} shifts × {severities_count} severities; {total_unique_images} total unique images across splits)"
+        f"- **Evaluation Dataset**: MVTec AD (`{cat_str}`; seeds: `{seed_str}`), {total_eval_rows:,} full-shift evaluation rows "
+        f"({num_test_images} test image-seed slots, {eval_images_total} eval image-seed slots [{num_val_images} val + {num_test_images} test] "
+        f"× {shifts_count} shifts × {severities_count} severities; {total_unique_images} unique images across {len(cat_unique_images)} categories)"
     )
 
     # Method display names
@@ -310,21 +334,24 @@ def generate_summary_markdown(
         try:
             with open(triage_path, "r", encoding="utf-8") as f:
                 triage_json = json.load(f)
-            clean_res = triage_json.get("clean_results", {})
-            for m in eval_methods:
-                if m in clean_res:
-                    mr = clean_res[m]
-                    n_acc = int(mr.get("num_accepted", 0))
-                    n_rej = int(mr.get("num_rejected", 0))
-                    n_rev = int(mr.get("num_reviewed", 0))
-                    n_tot = int(mr.get("num_total", 0))
-                    rev_rate = float(mr.get("review_rate", 0.0)) * 100
-                    esc_rate = float(mr.get("missed_defects_rate", 0.0)) * 100
-                    esc_cnt = int(mr.get("missed_defects_count", 0))
-                    frej_rate = float(mr.get("false_rejects_rate", 0.0)) * 100
-                    frej_cnt = int(mr.get("false_rejects_count", 0))
-                    un_caught = float(mr.get("unknown_defect_recall_caught", 0.0)) * 100
-                    aurc_val = float(mr.get("aurc", 0.0))
+            runs_dict = triage_json.get("runs")
+            if isinstance(runs_dict, dict) and runs_dict:
+                # Aggregate counts and mean rates across all category-seed runs
+                for m in eval_methods:
+                    run_mrs = [r.get("clean_results", {}).get(m) for r in runs_dict.values() if m in r.get("clean_results", {})]
+                    if not run_mrs:
+                        continue
+                    n_acc = sum(int(mr.get("num_accepted", 0)) for mr in run_mrs)
+                    n_rej = sum(int(mr.get("num_rejected", 0)) for mr in run_mrs)
+                    n_rev = sum(int(mr.get("num_reviewed", 0)) for mr in run_mrs)
+                    n_tot = sum(int(mr.get("num_total", 0)) for mr in run_mrs)
+                    esc_cnt = sum(int(mr.get("missed_defects_count", 0)) for mr in run_mrs)
+                    frej_cnt = sum(int(mr.get("false_rejects_count", 0)) for mr in run_mrs)
+                    rev_rate = (n_rev / n_tot * 100.0) if n_tot > 0 else 0.0
+                    esc_rate = (esc_cnt / n_acc * 100.0) if n_acc > 0 else 0.0
+                    frej_rate = (frej_cnt / n_rej * 100.0) if n_rej > 0 else 0.0
+                    un_caught = float(np.mean([float(mr.get("unknown_defect_recall_caught", 0.0)) for mr in run_mrs])) * 100.0
+                    aurc_val = float(np.mean([float(mr.get("aurc", 0.0)) for mr in run_mrs]))
                     triage_rows.append({
                         "Fusion Method": method_labels.get(m, m),
                         "Review Rate": f"{rev_rate:.1f}% ({n_rev}/{n_tot})",
@@ -334,6 +361,31 @@ def generate_summary_markdown(
                         "Unknown Defect Catch Rate": f"{un_caught:.1f}%",
                         "AURC": f"{aurc_val:.4f}",
                     })
+            else:
+                clean_res = triage_json.get("clean_results", {})
+                for m in eval_methods:
+                    if m in clean_res:
+                        mr = clean_res[m]
+                        n_acc = int(mr.get("num_accepted", 0))
+                        n_rej = int(mr.get("num_rejected", 0))
+                        n_rev = int(mr.get("num_reviewed", 0))
+                        n_tot = int(mr.get("num_total", 0))
+                        rev_rate = float(mr.get("review_rate", 0.0)) * 100
+                        esc_rate = float(mr.get("missed_defects_rate", 0.0)) * 100
+                        esc_cnt = int(mr.get("missed_defects_count", 0))
+                        frej_rate = float(mr.get("false_rejects_rate", 0.0)) * 100
+                        frej_cnt = int(mr.get("false_rejects_count", 0))
+                        un_caught = float(mr.get("unknown_defect_recall_caught", 0.0)) * 100
+                        aurc_val = float(mr.get("aurc", 0.0))
+                        triage_rows.append({
+                            "Fusion Method": method_labels.get(m, m),
+                            "Review Rate": f"{rev_rate:.1f}% ({n_rev}/{n_tot})",
+                            "Accepted Images": f"{n_acc}",
+                            "Defect Escape Rate": f"{esc_rate:.1f}% ({esc_cnt}/{n_acc})" if n_acc > 0 else "0.0% (0/0)",
+                            "False Rejection Rate": f"{frej_rate:.1f}% ({frej_cnt}/{n_rej})" if n_rej > 0 else "0.0% (0/0)",
+                            "Unknown Defect Catch Rate": f"{un_caught:.1f}%",
+                            "AURC": f"{aurc_val:.4f}",
+                        })
         except Exception:
             pass
 

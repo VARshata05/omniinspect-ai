@@ -294,10 +294,17 @@ class TestAppUIPresentation:
         err_pc, _ = check_model_artifacts("bottle", weights_dir=empty_w, cache_dir=empty_c)
         assert err_pc is not None and "memory bank" in err_pc.lower()
 
-        # Create dummy cache file, test missing YOLO weights warning/error
-        (empty_c / "bottle_resnet18_ratio10.pt").write_bytes(b"stub")
+        # Create dummy hash-resolved cache file, test missing YOLO weights warning/error
+        from src.utils.artifacts import (
+            compute_patchcore_config_hash,
+            resolve_patchcore_cache_file,
+        )
+
+        cfg_hash = compute_patchcore_config_hash("resnet18", ["layer2", "layer3"], 0.10, 3, 42, True)
+        dummy_cache = resolve_patchcore_cache_file("bottle", 42, "resnet18", 0.10, "", cfg_hash, cache_dir=empty_c)
+        dummy_cache.write_bytes(b"stub")
         with patch("src.app.app._REPO_ROOT", tmp_path):
-            err_yolo, _ = check_model_artifacts("bottle", weights_dir=empty_w, cache_dir=empty_c)
+            err_yolo, _ = check_model_artifacts("bottle", seed=42, weights_dir=empty_w, cache_dir=empty_c)
             assert err_yolo is not None and "yolo weights" in err_yolo.lower()
 
         # 2. Unsupported file & corrupt image messages

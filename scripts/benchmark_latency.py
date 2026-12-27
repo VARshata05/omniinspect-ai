@@ -7,8 +7,9 @@ Measures median and 95th percentile CPU execution latencies across:
 3. Condition estimation & multimodal fusion layer
 4. Total end-to-end inspection pipeline
 
-Prints CPU hardware details, storage footprint, and honest FPS.
-Saves results to results/latency_benchmark.csv and results/tables/latency_summary.md.
+Supports benchmarking individual or all (category, seed) combinations with resumability,
+plus optional Feature 2 condition-correction overhead comparison (`--compare-correction`).
+Saves per-combo files and aggregated results/latency_benchmark.csv & latency_summary.md.
 """
 
 from __future__ import annotations
@@ -16,10 +17,13 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import List
 
 import cv2
+import numpy as np
+import pandas as pd
+import yaml
 
-# Ensure project root is on sys.path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -32,48 +36,19 @@ from src.eval.latency import (
     get_model_file_sizes,
     save_latency_results,
 )
+from src.utils.artifacts import get_category_seed_tag
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Benchmark CPU latency and memory footprint for OmniInspect-AI."
     )
-    parser.add_argument(
-        "--category",
-        type=str,
-        default="bottle",
-        help="MVTec object category to evaluate (default: bottle).",
-    )
-    parser.add_argument(
-        "--runs",
-        type=int,
-        default=30,
-        help="Number of timed benchmark repetitions (default: 30).",
-    )
-    parser.add_argument(
-        "--warmup",
-        type=int,
-        default=5,
-        help="Number of untimed warmup iterations (default: 5).",
-    )
-    parser.add_argument(
-        "--image",
-        type=str,
-        default=None,
-        help="Path to test image (default: data/mvtec/<category>/test/good/000.png).",
-    )
-    parser.add_argument(
-        "--output-csv",
-        type=str,
-        default=str(_REPO_ROOT / "results" / "latency_benchmark.csv"),
-        help="Destination path for benchmark metrics CSV.",
-    )
-    parser.add_argument(
-        "--output-md",
-        type=str,
-        default=str(_REPO_ROOT / "results" / "tables" / "latency_summary.md"),
-        help="Destination path for formatted Markdown summary.",
-    )
+    parser.add_argument("--categories", nargs="+", default=None, help="Categories to benchmark.")
+    parser.add_argument("--category", type=str, default=None, help="Single category alias.")
+    parser.add_argument("--seeds", nargs="+", type=int, default=None, help="Seeds to benchmark.")
+    parser.add_argument("--runs", type=int, default=10, help="Number of timed repetitions per combo.")
+    parser.add_argument("--warmup", type=int, default=3, help="Number of warmup iterations per combo.")
+    parser.add_argument("--skip-existing", action="store_true", help="Skip completed latency CSVs.")
     parser.add_argument(
         "--compare-correction",
         action="store_true",
@@ -82,109 +57,155 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _load_benchmark_image(category: str) -> np.ndarray:
+    img_path = _REPO_ROOT / "data" / "mvtec" / category / "test" / "good" / "000.png"
+    if not img_path.exists():
+        return np.full((224, 224, 3), 128, dtype=np.uint8)
+    bgr = cv2.imread(str(img_path))
+    if bgr is None:
+        return np.full((224, 224, 3), 128, dtype=np.uint8)
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def benchmark_single(
+    category: str,
+    seed: int,
+    runs: int,
+    warmup: int,
+    out_dir: Path,
+    skip_existing: bool = False,
+) -> pd.DataFrame:
+    tag = get_category_seed_tag(category, seed)
+    csv_p = out_dir / f"latency_benchmark_{tag}.csv"
+    md_p = out_dir / "tables" / f"latency_summary_{tag}.md"
+
+    if skip_existing and csv_p.exists() and md_p.exists():
+        print(f"[benchmark_latency] Resumed cached latency CSV for {tag}.")
+        df = pd.read_csv(csv_p)
+        if "category" not in df.columns:
+            df["category"] = category
+            df["seed"] = int(seed)
+        return df
+
+    img_rgb = _load_benchmark_image(category)
+    sizes = get_model_file_sizes(category=category, seed=seed)
+    print(f"\n[benchmark_latency] {tag} | YOLO={sizes['yolo_mb']}MB | PatchCore={sizes['patchcore_mb']}MB")
+
+    pipeline = InspectionPipeline(category=category, seed=seed)
+    data = benchmark_pipeline_latency(pipeline=pipeline, image=img_rgb, num_warmup=warmup, num_runs=runs)
+    save_latency_results(benchmark_data=data, output_csv=csv_p, output_md=md_p)
+
+    tot = data["stages"]["total_pipeline"]
+    print(f"  -> Median={tot['median_ms']:.2f} ms | P95={tot['p95_ms']:.2f} ms | FPS={tot['measured_fps']:.2f}")
+
+    df = pd.read_csv(csv_p)
+    df["category"] = category
+    df["seed"] = int(seed)
+    return df
+
+
 def main() -> int:
     args = parse_args()
+    with open(_REPO_ROOT / "configs" / "config.yaml", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
 
+    if args.categories:
+        categories = args.categories
+    elif args.category:
+        categories = [args.category]
+    else:
+        categories = cfg.get("dataset", {}).get("eval_categories", ["bottle", "hazelnut", "tile"])
+
+    seeds = args.seeds or cfg.get("system", {}).get("seeds", [42, 123, 456])
+    out_dir = _REPO_ROOT / cfg.get("paths", {}).get("results_dir", "results")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    sys_info = get_cpu_info()
     print("=" * 80)
     print("OmniInspect-AI: CPU Latency & Throughput Benchmark")
     print("=" * 80)
+    print(f"CPU Model : {sys_info['cpu_model']} ({sys_info['logical_cores']} cores)")
 
-    # 1. Print CPU hardware information
-    sys_info = get_cpu_info()
-    print("\n[Hardware Profile]")
-    print(f"  CPU Model       : {sys_info['cpu_model']}")
-    print(f"  Logical Cores   : {sys_info['logical_cores']}")
-    print(f"  OS Platform     : {sys_info['platform']}")
-    print(f"  Architecture    : {sys_info['architecture']}")
-    print(f"  Python Version  : {sys_info['python_version']}")
+    dfs: List[pd.DataFrame] = []
+    for cat in categories:
+        for seed in seeds:
+            df_c = benchmark_single(
+                category=cat,
+                seed=seed,
+                runs=args.runs,
+                warmup=args.warmup,
+                out_dir=out_dir,
+                skip_existing=args.skip_existing,
+            )
+            dfs.append(df_c)
 
-    # 2. Print Model File Sizes
-    sizes = get_model_file_sizes(category=args.category)
-    print("\n[Model Storage Footprint]")
-    print(f"  YOLO Weights    : {sizes['yolo_mb']} MB ({Path(sizes['yolo_file']).name})")
-    print(f"  PatchCore Cache : {sizes['patchcore_mb']} MB ({Path(sizes['patchcore_file']).name})")
-    print(f"  Total Footprint : {sizes['total_mb']} MB")
+    if not dfs:
+        return 1
 
-    # 3. Resolve benchmark image
-    if args.image:
-        img_path = Path(args.image)
-    else:
-        img_path = _REPO_ROOT / "data" / "mvtec" / args.category / "test" / "good" / "000.png"
-
-    if not img_path.exists():
-        print(f"Warning: Benchmark image not found at {img_path}. Creating synthetic fallback frame.")
-        import numpy as np
-        img_rgb = np.full((224, 224, 3), 128, dtype=np.uint8)
-    else:
-        bgr = cv2.imread(str(img_path))
-        if bgr is None:
-            raise FileNotFoundError(f"Failed to read image at {img_path}")
-        img_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-
-    print(f"\n[Test Image Profile]")
-    print(f"  Image Path      : {img_path}")
-    print(f"  Resolution      : {img_rgb.shape[1]}x{img_rgb.shape[0]} ({img_rgb.shape[2]} channels)")
-
-    # 4. Load Pipeline (no retraining)
-    print("\nInitializing cached inspection pipeline...")
-    pipeline = InspectionPipeline(category=args.category)
-
-    # 5. Execute benchmark
-    print(f"Executing {args.warmup} warmup iterations + {args.runs} timed runs...")
-    data = benchmark_pipeline_latency(
-        pipeline=pipeline,
-        image=img_rgb,
-        num_warmup=args.warmup,
-        num_runs=args.runs,
+    all_df = pd.concat(dfs, ignore_index=True)
+    agg_df = (
+        all_df.groupby("stage", sort=False, as_index=False)[
+            ["median_latency_ms", "p95_latency_ms", "mean_latency_ms", "std_latency_ms", "measured_fps", "model_size_mb"]
+        ]
+        .mean()
     )
+    agg_csv = out_dir / "latency_benchmark.csv"
+    agg_df.to_csv(agg_csv, index=False, float_format="%.2f")
 
-    # 6. Print Results Table
-    stages = data["stages"]
-    print("\n" + "-" * 88)
-    print(
-        f"{'Pipeline Stage':<28} | {'Median (ms)':<12} | {'95th Pct (ms)':<14} | "
-        f"{'Mean ± Std (ms)':<16} | {'FPS':<8}"
-    )
-    print("-" * 88)
-
-    labels = {
-        "yolo_branch": "1. YOLO Known Defect",
-        "patchcore_branch": "2. PatchCore Anomaly",
-        "fusion_and_condition": "3. Condition & Fusion",
-        "total_pipeline": "4. Total End-to-End",
+    agg_md = out_dir / "tables" / "latency_summary.md"
+    agg_md.parent.mkdir(parents=True, exist_ok=True)
+    total_row = agg_df[agg_df["stage"] == "total_pipeline"].iloc[0]
+    stage_labels = {
+        "yolo_branch": "YOLO Detection Branch",
+        "patchcore_branch": "PatchCore Anomaly Branch",
+        "fusion_and_condition": "Condition & Fusion Layer",
+        "total_pipeline": "**Total End-to-End Pipeline**",
     }
-
-    for key, metrics in stages.items():
-        lbl = labels.get(key, key)
-        mean_std = f"{metrics['mean_ms']:.1f} ± {metrics['std_ms']:.1f}"
-        print(
-            f"{lbl:<28} | {metrics['median_ms']:<12.2f} | {metrics['p95_ms']:<14.2f} | "
-            f"{mean_std:<16} | {metrics['measured_fps']:<8.1f}"
+    md_lines = [
+        "# OmniInspect-AI CPU Latency and Throughput Benchmark",
+        "",
+        "## System Hardware Specifications",
+        f"- **CPU Model**: `{sys_info['cpu_model']}`",
+        f"- **Logical Cores**: `{sys_info['logical_cores']}`",
+        f"- **Platform / Architecture**: `{sys_info['platform']}` (`{sys_info['architecture']}`)",
+        f"- **Python Version**: `{sys_info['python_version']}`",
+        f"- **Evaluated Combos**: `{len(dfs)}` ({', '.join(categories)} × seeds {seeds}; timed repetitions per combo: {args.runs})",
+        "",
+        "## Mean CPU Latency Across Categories & Seeds",
+        "",
+        "| Pipeline Stage | Median Latency (ms) | 95th Pct Latency (ms) | Mean ± Std (ms) | Measured Throughput (FPS) | Mean Footprint (MB) |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for _, r in agg_df.iterrows():
+        lbl = stage_labels.get(str(r["stage"]), str(r["stage"]))
+        sz = f"{r['model_size_mb']:.2f} MB" if r["model_size_mb"] > 0 else "—"
+        md_lines.append(
+            f"| {lbl} | {r['median_latency_ms']:.2f} ms | {r['p95_latency_ms']:.2f} ms | "
+            f"{r['mean_latency_ms']:.2f} ± {r['std_latency_ms']:.2f} ms | {r['measured_fps']:.2f} FPS | {sz} |"
         )
-    print("-" * 88)
+    is_rt = float(total_row["measured_fps"]) >= 30.0
+    md_lines.extend([
+        "",
+        "## Honest Real-Time Performance Assessment",
+        "> [!IMPORTANT]",
+        f"> Measured mean across all {len(dfs)} models: {total_row['measured_fps']:.2f} FPS ({total_row['median_latency_ms']:.2f} ms median latency) on CPU.",
+        "",
+        f"- **Standard Real-Time Threshold (30 FPS)**: `{'SATISFIED' if is_rt else 'NOT CLAIMED (Honest Empirical Finding)'}`",
+        f"- **Measured Throughput**: `{total_row['measured_fps']:.2f} FPS` on CPU without GPU acceleration.",
+    ])
+    agg_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 
-    # 7. Print Honest Assessment
-    print("\n[Honest Latency & Real-Time Assessment]")
-    print(f"  Measured Pipeline FPS : {data['measured_fps']:.1f} FPS")
-    print(f"  Median Total Latency  : {stages['total_pipeline']['median_ms']:.1f} ms")
-    print(f"  95th Pct Total Latency: {stages['total_pipeline']['p95_ms']:.1f} ms")
-    print(f"  30 FPS Real-Time Claim: {'VERIFIED' if data['is_realtime_30fps'] else 'NOT CLAIMED'}")
-    print(f"\n  Assessment: {data['honest_assessment']}")
+    print(f"\nSaved aggregated latency CSV: {agg_csv}")
+    print(f"Saved aggregated latency MD : {agg_md}")
 
-    # 8. Save CSV and Markdown
-    csv_p, md_p = save_latency_results(
-        benchmark_data=data,
-        output_csv=args.output_csv,
-        output_md=args.output_md,
-    )
-    print(f"\nSaved CSV results to: {csv_p}")
-    print(f"Saved Markdown summary to: {md_p}")
-
-    # 9. Optional Feature 2 Correction Latency Comparison (OFF vs ON)
     if args.compare_correction:
+        target_cat = categories[0]
+        target_seed = int(seeds[0])
         print("\n" + "-" * 88)
-        print("Condition Correction Latency Comparison (OFF vs ON)")
+        print(f"Condition Correction Latency Comparison (OFF vs ON) [{target_cat}_seed{target_seed}]")
         print("-" * 88)
+        img_rgb = _load_benchmark_image(target_cat)
+        pipeline = InspectionPipeline(category=target_cat, seed=target_seed)
         cmp_res = benchmark_correction_comparison(
             pipeline=pipeline,
             clean_image=img_rgb,
@@ -205,7 +226,7 @@ def main() -> int:
         print(f"  Clean overhead    : {cmp_res['clean_overhead_ms']:+.2f} ms")
         print(f"  Degraded overhead : {cmp_res['degraded_overhead_ms']:+.2f} ms")
 
-        cmp_csv = _REPO_ROOT / "results" / "latency_correction_comparison.csv"
+        cmp_csv = out_dir / "latency_correction_comparison.csv"
         lines = ["regime,setting,median_ms,p95_ms,mean_ms,std_ms,measured_fps"]
         for regime, setting, key in [
             ("clean", "off", "clean_off"),
@@ -221,10 +242,8 @@ def main() -> int:
         cmp_csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"Saved Correction Latency CSV to: {cmp_csv}")
 
-    print("=" * 80)
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-

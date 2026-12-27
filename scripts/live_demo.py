@@ -292,6 +292,7 @@ def render_inspection_hud(
 def run_live_demo(
     source: str = "0",
     category: str = "bottle",
+    seed: int = 42,
     process_every_n: int = 3,
     t_low: float = 0.35,
     t_high: float = 0.65,
@@ -309,7 +310,7 @@ def run_live_demo(
     print("OmniInspect-AI: Real-Time Live Inspection Demo")
     print("=" * 80)
     print(f"Host CPU Model      : {sys_info['cpu_model']} ({sys_info['logical_cores']} cores)")
-    print(f"Target Category     : {category}")
+    print(f"Target Category     : {category} (seed={seed})")
     print(f"Video Source        : {source}")
     print(f"Process Subsampling : Every {process_every_n} frame(s)")
     print(f"Thresholds          : t_low={t_low}, t_high={t_high}, cutoff={embedding_cutoff}")
@@ -322,7 +323,7 @@ def run_live_demo(
 
     # 2. Initialize Cached Pipeline
     print("Loading cached models (YOLO + PatchCore)...")
-    pipeline = InspectionPipeline(category=category)
+    pipeline = InspectionPipeline(category=category, seed=seed)
 
     # 3. Optional VideoWriter
     writer: Optional[cv2.VideoWriter] = None
@@ -458,6 +459,12 @@ def parse_args() -> argparse.Namespace:
         help="MVTec object category to inspect (default: bottle).",
     )
     parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed model to load (default: 42).",
+    )
+    parser.add_argument(
         "--process-every",
         type=int,
         default=3,
@@ -506,6 +513,7 @@ def main() -> int:
     run_live_demo(
         source=args.source,
         category=args.category,
+        seed=args.seed,
         process_every_n=args.process_every,
         t_low=args.t_low,
         t_high=args.t_high,

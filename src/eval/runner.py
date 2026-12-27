@@ -1,8 +1,8 @@
 """Experiment runner module for OmniInspect-AI.
 
 Loops over categories, seeds, and the full shift grid.
-Computes comprehensive metrics with 95% bootstrap confidence intervals over test images.
-Saves all experiment results to CSV files:
+Reads per-(category, seed) feature tables when present (falling back to combined feature_table.parquet).
+Saves both per-(category, seed) CSVs (resumable via --skip-existing) and aggregated CSVs:
 - results/benchmark_metrics.csv
 - results/risk_coverage.csv
 - results/ablation.csv
@@ -10,10 +10,9 @@ Saves all experiment results to CSV files:
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -29,6 +28,7 @@ from src.triage import (
     compute_risk_coverage_curve,
     compute_triage_metrics,
 )
+from src.utils.artifacts import feature_table_path, get_category_seed_tag
 
 
 def compute_bootstrap_metrics(
@@ -38,23 +38,11 @@ def compute_bootstrap_metrics(
     n_bootstraps: int = 500,
     seed: int = 42,
 ) -> Dict[str, float]:
-    """Compute empirical metrics and 95% bootstrap confidence intervals over test images.
-
-    Args:
-        y_true: Ground truth binary labels (0 = good, 1 = defective).
-        scores: Continuous defect scores.
-        tau: Clean-calibrated decision threshold.
-        n_bootstraps: Number of bootstrap iterations.
-        seed: Random seed for bootstrap sampling.
-
-    Returns:
-        Dict containing mean and [low, high] 95% CIs for AUROC, FPR, and F1.
-    """
+    """Compute empirical metrics and 95% bootstrap confidence intervals over test images."""
     y_true = np.asarray(y_true, dtype=int)
     scores = np.asarray(scores, dtype=np.float32)
     n = len(y_true)
 
-    # Point estimates
     preds = (scores >= tau).astype(int)
     point_auroc = float(roc_auc_score(y_true, scores)) if len(set(y_true)) > 1 else 1.0
 
@@ -84,27 +72,20 @@ def compute_bootstrap_metrics(
     boot_indices = rng.choice(n, size=(n_bootstraps, n), replace=True)
 
     b_aurocs, b_fprs, b_f1s = [], [], []
-
     for idx in boot_indices:
         yb = y_true[idx]
         sb = scores[idx]
-
         if len(set(yb)) > 1:
             b_aurocs.append(float(roc_auc_score(yb, sb)))
-
         b_norm = yb == 0
         if b_norm.sum() > 0:
             b_fprs.append(float(np.mean(sb[b_norm] >= tau)))
-
         b_f1s.append(float(f1_score(yb, sb >= tau, zero_division=0)))
 
-    # 95% Bootstrap percentiles
     auroc_low = float(np.percentile(b_aurocs, 2.5)) if b_aurocs else point_auroc
     auroc_high = float(np.percentile(b_aurocs, 97.5)) if b_aurocs else point_auroc
-
     fpr_low = float(np.percentile(b_fprs, 2.5)) if b_fprs else point_fpr
     fpr_high = float(np.percentile(b_fprs, 97.5)) if b_fprs else point_fpr
-
     f1_low = float(np.percentile(b_f1s, 2.5)) if b_f1s else point_f1
     f1_high = float(np.percentile(b_f1s, 97.5)) if b_f1s else point_f1
 
@@ -125,59 +106,80 @@ def compute_bootstrap_metrics(
 
 
 def run_experiment_suite(
-    feature_table_path: Path,
+    feature_table_path_arg: Optional[Path],
     output_dir: Path,
     categories: Optional[List[str]] = None,
     seeds: Optional[List[int]] = None,
     n_bootstraps: int = 500,
+    skip_existing: bool = False,
     quiet: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Execute complete benchmark runner across categories, seeds, and full shift grid.
-
-    Saves:
-        output_dir / "benchmark_metrics.csv"
-        output_dir / "risk_coverage.csv"
-        output_dir / "ablation.csv"
-
-    Returns:
-        Tuple of (df_metrics, df_rc, df_ablation).
-    """
+    """Execute complete benchmark runner across categories, seeds, and full shift grid."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    full_df = pq.read_table(str(feature_table_path)).to_pandas()
+    combined_df: Optional[pd.DataFrame] = None
+    if feature_table_path_arg is not None and feature_table_path_arg.exists():
+        combined_df = pq.read_table(str(feature_table_path_arg)).to_pandas()
 
     if categories is None:
-        categories = sorted(full_df["category"].unique())
+        if combined_df is not None:
+            categories = sorted(combined_df["category"].unique())
+        else:
+            categories = ["bottle", "hazelnut", "tile"]
     if seeds is None:
-        seeds = [42]
+        seeds = [42, 123, 456]
 
-    metrics_records = []
-    rc_records = []
-    ablation_records = []
+    all_metrics_dfs: List[pd.DataFrame] = []
+    all_rc_dfs: List[pd.DataFrame] = []
+    all_ablation_dfs: List[pd.DataFrame] = []
 
     for cat in categories:
-        cat_df = full_df[full_df["category"] == cat].copy()
-        if len(cat_df) == 0:
-            if not quiet:
-                print(f"Skipping {cat}: no rows in feature table.")
-            continue
-
-        val_df = cat_df[cat_df["split"] == "val"].copy()
-        test_df = cat_df[cat_df["split"] == "test"].copy()
-        val_clean = val_df[val_df["shift_level"] == 0].copy()
-
-        # Zero-leakage sanity check
-        assert set(val_df["image_id"]).isdisjoint(set(test_df["image_id"])), (
-            f"Data leakage detected for category {cat}!"
-        )
-
         for seed in seeds:
+            tag = get_category_seed_tag(cat, seed)
+            m_csv = output_dir / f"benchmark_metrics_{tag}.csv"
+            rc_csv = output_dir / f"risk_coverage_{tag}.csv"
+            ab_csv = output_dir / f"ablation_{tag}.csv"
+
+            if skip_existing and m_csv.exists() and rc_csv.exists() and ab_csv.exists():
+                if not quiet:
+                    print(f"[runner] Resumed cached CSVs for {tag}.")
+                all_metrics_dfs.append(pd.read_csv(m_csv))
+                all_rc_dfs.append(pd.read_csv(rc_csv))
+                all_ablation_dfs.append(pd.read_csv(ab_csv))
+                continue
+
+            per_pq = feature_table_path(cat, seed, results_dir=output_dir)
+            if per_pq.exists():
+                sub_df = pq.read_table(str(per_pq)).to_pandas()
+            elif combined_df is not None:
+                if "seed" in combined_df.columns:
+                    sub_df = combined_df[
+                        (combined_df["category"] == cat) & (combined_df["seed"].astype(int) == int(seed))
+                    ].copy()
+                else:
+                    sub_df = combined_df[combined_df["category"] == cat].copy()
+            else:
+                if not quiet:
+                    print(f"[runner] Skipping {tag}: feature table not found.")
+                continue
+
+            if len(sub_df) == 0:
+                if not quiet:
+                    print(f"[runner] Skipping {tag}: 0 rows in feature table.")
+                continue
+
+            val_df = sub_df[sub_df["split"] == "val"].copy()
+            test_df = sub_df[sub_df["split"] == "test"].copy()
+            val_clean = val_df[val_df["shift_level"] == 0].copy()
+
+            assert set(val_df["image_id"]).isdisjoint(set(test_df["image_id"])), (
+                f"Data leakage detected for {tag}!"
+            )
+
             if not quiet:
                 print(f"\n--- Running Category: {cat} (Seed: {seed}) ---")
 
             methods = get_all_fusion_methods(seed=seed)
             policies = {}
-
-            # Fit methods & policies on val
             for m_name, method in methods.items():
                 method.fit(val_df)
                 tau = method.calibrate_operating_point(val_clean)
@@ -187,7 +189,10 @@ def run_experiment_suite(
                 policy.calibrate(val_df, val_scores, operating_threshold=tau)
                 policies[m_name] = policy
 
-            # Iterate over full shift grid on test set
+            metrics_records = []
+            rc_records = []
+            ablation_records = []
+
             unique_shifts = sorted(test_df["shift_name"].unique())
             unique_levels = sorted(test_df["shift_level"].unique())
 
@@ -205,25 +210,23 @@ def run_experiment_suite(
                         scores = method.predict_score(sub)
                         tau = policies[m_name].operating_threshold
 
-                        # 1. Benchmark metrics with bootstrap CIs
                         b_res = compute_bootstrap_metrics(
                             y_sub, scores, tau=tau, n_bootstraps=n_bootstraps, seed=seed
                         )
                         metrics_records.append({
                             "category": cat,
-                            "seed": seed,
+                            "seed": int(seed),
                             "method": m_name,
                             "shift_name": s_name,
                             "shift_level": int(lvl),
                             **b_res,
                         })
 
-                        # 2. Risk-coverage curves (computed per shift)
                         rc = compute_risk_coverage_curve(scores, y_sub, operating_threshold=tau, num_points=25)
                         for cov, r in zip(rc["coverages"], rc["risks"]):
                             rc_records.append({
                                 "category": cat,
-                                "seed": seed,
+                                "seed": int(seed),
                                 "method": m_name,
                                 "shift_name": s_name,
                                 "shift_level": int(lvl),
@@ -232,7 +235,6 @@ def run_experiment_suite(
                                 "aurc": float(rc["aurc"]),
                             })
 
-                        # 3. Ablation records (Branch Only vs Branch + Condition vs Tree)
                         if m_name in [
                             "logistic_regression_branch",
                             "logistic_regression_branch_condition",
@@ -242,7 +244,7 @@ def run_experiment_suite(
                             t_metrics = compute_triage_metrics(y_sub, decisions, nov_sub)
                             ablation_records.append({
                                 "category": cat,
-                                "seed": seed,
+                                "seed": int(seed),
                                 "variant": m_name,
                                 "shift_name": s_name,
                                 "shift_level": int(lvl),
@@ -255,9 +257,24 @@ def run_experiment_suite(
                                 "aurc": rc["aurc"],
                             })
 
-    df_metrics = pd.DataFrame(metrics_records)
-    df_rc = pd.DataFrame(rc_records)
-    df_ablation = pd.DataFrame(ablation_records)
+            df_m_combo = pd.DataFrame(metrics_records)
+            df_rc_combo = pd.DataFrame(rc_records)
+            df_ab_combo = pd.DataFrame(ablation_records)
+
+            df_m_combo.to_csv(m_csv, index=False)
+            df_rc_combo.to_csv(rc_csv, index=False)
+            df_ab_combo.to_csv(ab_csv, index=False)
+
+            all_metrics_dfs.append(df_m_combo)
+            all_rc_dfs.append(df_rc_combo)
+            all_ablation_dfs.append(df_ab_combo)
+
+            if not quiet:
+                print(f"[runner] Saved {tag} CSVs ({len(df_m_combo)} metrics rows).")
+
+    df_metrics = pd.concat(all_metrics_dfs, ignore_index=True) if all_metrics_dfs else pd.DataFrame()
+    df_rc = pd.concat(all_rc_dfs, ignore_index=True) if all_rc_dfs else pd.DataFrame()
+    df_ablation = pd.concat(all_ablation_dfs, ignore_index=True) if all_ablation_dfs else pd.DataFrame()
 
     df_metrics.to_csv(output_dir / "benchmark_metrics.csv", index=False)
     df_rc.to_csv(output_dir / "risk_coverage.csv", index=False)
@@ -269,4 +286,3 @@ def run_experiment_suite(
         print(f"[OK] Saved ablation.csv ({len(df_ablation)} rows)")
 
     return df_metrics, df_rc, df_ablation
-

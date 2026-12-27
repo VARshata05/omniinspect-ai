@@ -38,6 +38,12 @@ os.environ.setdefault("MPLCONFIGDIR", str(_REPO_ROOT / "results" / ".matplotlib"
 from src.app.inspector import InspectionPipeline, InspectionResult, update_rolling_decision_history
 from src.feedback import FeedbackStore, draw_quadrant_grid_overlay
 from src.shifts import apply_shift
+from src.utils.artifacts import (
+    compute_patchcore_config_hash,
+    load_split_with_hash,
+    resolve_patchcore_cache_file,
+    yolo_weights_path,
+)
 
 # Decision palette strictly reserved for ACCEPT / REJECT / REVIEW verdicts
 DECISION_STYLES: Dict[str, Dict[str, str]] = {
@@ -107,17 +113,23 @@ def load_app_settings(
         except (OSError, ValueError, TypeError):
             pass
 
-    # Discover categories with cached PatchCore memory bank (or fallback to ["bottle"])
+    # Discover categories with cached PatchCore memory bank (or fallback to eval_categories)
     cache_dir = _REPO_ROOT / "results" / "cache" / "patchcore"
+    candidate_cats = cfg.get("dataset", {}).get(
+        "eval_categories", cfg.get("dataset", {}).get("categories", ["bottle"])
+    )
     available_categories: List[str] = []
-    for cat in cfg.get("dataset", {}).get("categories", ["bottle"]):
-        if (cache_dir / f"{cat}_resnet18_ratio10.pt").exists():
+    for cat in candidate_cats:
+        if any(cache_dir.glob(f"{cat}_*resnet18*.pt")):
             available_categories.append(str(cat))
     if not available_categories:
-        available_categories = ["bottle"]
+        available_categories = [str(c) for c in candidate_cats] or ["bottle"]
+
+    available_seeds = [int(s) for s in cfg.get("system", {}).get("seeds", [42, 123, 456])]
 
     return {
         "available_categories": available_categories,
+        "available_seeds": available_seeds,
         "t_low": t_low,
         "t_high": t_high,
         "embedding_cutoff": embedding_cutoff,
@@ -274,6 +286,7 @@ ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 
 def check_model_artifacts(
     category: str = "bottle",
+    seed: int = 42,
     weights_dir: Optional[Path] = None,
     cache_dir: Optional[Path] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
@@ -285,20 +298,44 @@ def check_model_artifacts(
     w_dir = Path(weights_dir) if weights_dir else (_REPO_ROOT / "weights" / "yolo")
     c_dir = Path(cache_dir) if cache_dir else (_REPO_ROOT / "results" / "cache" / "patchcore")
 
-    pc_cache_file = c_dir / f"{category}_resnet18_ratio10.pt"
+    split_hash = ""
+    try:
+        _, split_hash = load_split_with_hash(
+            category=category, seed=int(seed), splits_dir=_REPO_ROOT / "splits", verify_hash=False
+        )
+    except FileNotFoundError:
+        pass
+
+    cfg_hash = compute_patchcore_config_hash(
+        backbone_name="resnet18",
+        layers=["layer2", "layer3"],
+        coreset_sampling_ratio=0.10,
+        num_neighbors=3,
+        seed=int(seed),
+        pretrained=True,
+    )
+    pc_cache_file = resolve_patchcore_cache_file(
+        category=category,
+        seed=int(seed),
+        backbone_name="resnet18",
+        coreset_sampling_ratio=0.10,
+        split_hash=split_hash,
+        model_cfg_hash=cfg_hash,
+        cache_dir=c_dir,
+    )
     if not pc_cache_file.exists():
         return (
-            f"Missing PatchCore memory bank for '{category}' at `{pc_cache_file}`. "
-            f"Run `python scripts/evaluate_patchcore.py --categories {category}` to build it.",
+            f"Missing PatchCore memory bank for '{category}' (seed={seed}) at `{pc_cache_file}`. "
+            f"Run `python scripts/evaluate_patchcore.py --categories {category} --seeds {seed}` to build it.",
             None,
         )
 
-    cat_yolo = w_dir / f"{category}_best.pt"
+    cat_yolo = yolo_weights_path(category, int(seed), weights_dir=w_dir)
     fallback_yolo = _REPO_ROOT / "yolov8n.pt"
     if not cat_yolo.exists() and not fallback_yolo.exists():
         return (
-            f"Missing YOLO weights for '{category}' at `{cat_yolo}` and fallback `{fallback_yolo}`. "
-            f"Run `python scripts/train_and_eval_yolo.py --category {category}`.",
+            f"Missing YOLO weights for '{category}' (seed={seed}) at `{cat_yolo}` and fallback `{fallback_yolo}`. "
+            f"Run `python scripts/train_and_eval_yolo.py --categories {category} --seeds {seed}`.",
             None,
         )
 
@@ -344,9 +381,9 @@ def decode_uploaded_image(uploaded_file: Any) -> Tuple[Optional[np.ndarray], Opt
 
 
 @st.cache_resource
-def get_pipeline(category: str = "bottle") -> InspectionPipeline:
+def get_pipeline(category: str = "bottle", seed: int = 42) -> InspectionPipeline:
     """Load cached YOLO and PatchCore models without retraining."""
-    return InspectionPipeline(category=category)
+    return InspectionPipeline(category=category, seed=seed)
 
 
 def main() -> None:
@@ -476,6 +513,11 @@ def main() -> None:
             settings["available_categories"],
             index=0,
         )
+        seed = st.selectbox(
+            "Model Seed",
+            settings["available_seeds"],
+            index=0,
+        )
         if category != "bottle":
             settings = load_app_settings(category=category)
 
@@ -486,12 +528,27 @@ def main() -> None:
         )
 
         if input_mode == "Preset Samples":
-            sample_options = {
-                "Clean Normal Bottle": "data/mvtec/bottle/test/good/000.png",
-                "Defective Bottle (Broken Large - Known)": "data/mvtec/bottle/test/broken_large/000.png",
-                "Defective Bottle (Contamination - Unknown)": "data/mvtec/bottle/test/contamination/000.png",
-                "Clean Normal Bottle (Sample 2)": "data/mvtec/bottle/test/good/001.png",
+            preset_map = {
+                "bottle": {
+                    "Clean Normal Bottle": "data/mvtec/bottle/test/good/000.png",
+                    "Defective Bottle (Broken Large - Known)": "data/mvtec/bottle/test/broken_large/000.png",
+                    "Defective Bottle (Contamination - Unknown)": "data/mvtec/bottle/test/contamination/000.png",
+                    "Clean Normal Bottle (Sample 2)": "data/mvtec/bottle/test/good/001.png",
+                },
+                "hazelnut": {
+                    "Clean Normal Hazelnut": "data/mvtec/hazelnut/test/good/000.png",
+                    "Defective Hazelnut (Crack - Known)": "data/mvtec/hazelnut/test/crack/000.png",
+                    "Defective Hazelnut (Hole - Unknown)": "data/mvtec/hazelnut/test/hole/000.png",
+                    "Clean Normal Hazelnut (Sample 2)": "data/mvtec/hazelnut/test/good/001.png",
+                },
+                "tile": {
+                    "Clean Normal Tile": "data/mvtec/tile/test/good/000.png",
+                    "Defective Tile (Crack - Known)": "data/mvtec/tile/test/crack/000.png",
+                    "Defective Tile (Oil - Unknown)": "data/mvtec/tile/test/oil/000.png",
+                    "Clean Normal Tile (Sample 2)": "data/mvtec/tile/test/good/001.png",
+                },
             }
+            sample_options = preset_map.get(category, preset_map["bottle"])
             chosen_sample = st.selectbox("Sample Item", list(sample_options.keys()))
             sample_rel_path = sample_options[chosen_sample]
             sample_full_path = _REPO_ROOT / sample_rel_path
@@ -627,7 +684,7 @@ def main() -> None:
     # -----------------------------------------------------------------------
     st.markdown("### OmniInspect-AI Quality Inspection")
 
-    artifact_error, artifact_warning = check_model_artifacts(category=category)
+    artifact_error, artifact_warning = check_model_artifacts(category=category, seed=seed)
     if artifact_error is not None:
         st.error(artifact_error)
         return
@@ -635,12 +692,12 @@ def main() -> None:
         st.warning(artifact_warning)
 
     try:
-        pipeline = get_pipeline(category=category)
+        pipeline = get_pipeline(category=category, seed=seed)
     except FileNotFoundError as exc:
-        st.error(f"Missing model weights or PatchCore memory bank for `{category}`: {exc}")
+        st.error(f"Missing model weights or PatchCore memory bank for `{category}` (seed={seed}): {exc}")
         return
     except Exception as exc:
-        st.error(f"Could not initialize inspection pipeline for `{category}`: {exc}")
+        st.error(f"Could not initialize inspection pipeline for `{category}` (seed={seed}): {exc}")
         return
 
     if enable_feedback and st.session_state.get("feedback_needs_reload"):
@@ -690,6 +747,7 @@ def main() -> None:
         img_hash = hashlib.sha256(np.ascontiguousarray(input_image_rgb).tobytes()).hexdigest()[:16]
         run_key = (
             category,
+            int(seed),
             img_hash,
             round(t_low, 4),
             round(t_high, 4),

@@ -67,9 +67,9 @@ def test_yolo_predict_contract(dummy_rgb_image: np.ndarray, tmp_path: Path) -> N
 
 def test_yolo_library_validation_contract() -> None:
     """Acceptance: verify that evaluate uses library validation returning mAP50 and mAP50-95."""
-    data_yaml = Path("data/yolo/bottle/data.yaml")
+    data_yaml = Path("data/yolo/bottle_seed42/data.yaml")
     if not data_yaml.exists():
-        pytest.skip("data/yolo/bottle/data.yaml not found")
+        pytest.skip("data/yolo/bottle_seed42/data.yaml not found")
 
     detector = YOLOBranch(model_path="yolov8n.pt", imgsz=320, device="cpu")
     metrics = detector.evaluate(data_yaml=data_yaml, split="val")

@@ -22,6 +22,12 @@ import cv2
 import numpy as np
 
 from src.app.inspector import InspectionPipeline, InspectionResult
+from src.utils.artifacts import (
+    compute_patchcore_config_hash,
+    load_split_with_hash,
+    resolve_patchcore_cache_file,
+    yolo_weights_path,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -47,27 +53,34 @@ def get_cpu_info() -> Dict[str, Any]:
 
 def get_model_file_sizes(
     category: str = "bottle",
+    seed: int = 42,
     weights_dir: Optional[Path] = None,
     cache_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Measure model weights and cache storage sizes on disk.
-
-    Args:
-        category: MVTec object category name.
-        weights_dir: Directory containing YOLO model weights.
-        cache_dir: Directory containing PatchCore memory bank cache files.
-
-    Returns:
-        Dictionary of file paths, sizes in bytes, and human-readable MB.
-    """
+    """Measure model weights and cache storage sizes on disk for (category, seed)."""
     weights_path = Path(weights_dir) if weights_dir else _REPO_ROOT / "weights" / "yolo"
     cache_path = Path(cache_dir) if cache_dir else _REPO_ROOT / "results" / "cache" / "patchcore"
 
-    yolo_file = weights_path / f"{category}_best.pt"
+    yolo_file = yolo_weights_path(category, seed, weights_dir=weights_path)
     if not yolo_file.exists():
         yolo_file = _REPO_ROOT / "yolov8n.pt"
 
-    patchcore_file = cache_path / f"{category}_resnet18_ratio10.pt"
+    split_hash = ""
+    try:
+        _, split_hash = load_split_with_hash(category, seed, splits_dir=_REPO_ROOT / "splits", verify_hash=False)
+    except FileNotFoundError:
+        pass
+
+    cfg_hash = compute_patchcore_config_hash("resnet18", ["layer2", "layer3"], 0.10, 3, seed, True)
+    patchcore_file = resolve_patchcore_cache_file(
+        category=category,
+        seed=seed,
+        backbone_name="resnet18",
+        coreset_sampling_ratio=0.10,
+        split_hash=split_hash,
+        model_cfg_hash=cfg_hash,
+        cache_dir=cache_path,
+    )
 
     yolo_bytes = yolo_file.stat().st_size if yolo_file.exists() else 0
     pc_bytes = patchcore_file.stat().st_size if patchcore_file.exists() else 0
@@ -166,7 +179,7 @@ def benchmark_pipeline_latency(
     }
 
     sys_info = get_cpu_info()
-    model_sizes = get_model_file_sizes(category=pipeline.category)
+    model_sizes = get_model_file_sizes(category=pipeline.category, seed=pipeline.seed)
 
     total_fps = stages["total_pipeline"]["measured_fps"]
     total_median = stages["total_pipeline"]["median_ms"]
@@ -193,6 +206,7 @@ def benchmark_pipeline_latency(
 
     return {
         "category": pipeline.category,
+        "seed": pipeline.seed,
         "num_runs": num_runs,
         "num_warmup": num_warmup,
         "stages": stages,
@@ -258,7 +272,7 @@ def save_latency_results(
         f"- **Logical Cores**: `{sys_info.get('logical_cores', 'Unknown')}`",
         f"- **Platform / Architecture**: `{sys_info.get('platform', 'Unknown')}` (`{sys_info.get('architecture', 'Unknown')}`)",
         f"- **Python Version**: `{sys_info.get('python_version', 'Unknown')}`",
-        f"- **MVTec Category**: `{benchmark_data.get('category', 'bottle')}` (Timed repetitions: {benchmark_data.get('num_runs', 30)})",
+        f"- **MVTec Category**: `{benchmark_data.get('category', 'bottle')}` (seed=`{benchmark_data.get('seed', 42)}`, timed repetitions: {benchmark_data.get('num_runs', 30)})",
         "",
         "## Measured CPU Latency by Pipeline Stage",
         "",

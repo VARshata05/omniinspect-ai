@@ -19,6 +19,7 @@ from PIL import Image
 from ultralytics import YOLO
 
 from src.shifts import apply_shift, get_shift_config
+from src.utils.artifacts import yolo_dataset_dir
 
 
 class YOLOBranch:
@@ -247,6 +248,7 @@ class YOLOBranch:
     def evaluate_shifts(
         self,
         category: str,
+        seed: Optional[int] = None,
         base_yolo_dir: Union[str, Path] = "data/yolo",
         config_path: str = "configs/config.yaml",
         temp_dir: Union[str, Path] = "results/shifted_yolo_eval",
@@ -267,7 +269,8 @@ class YOLOBranch:
         cfg = get_shift_config(config_path)
         shift_profiles = cfg.get("shifts", {}).get("levels", {})
 
-        cat_yolo_dir = Path(base_yolo_dir) / category
+        tag = f"{category}_seed{int(seed)}" if seed is not None else category
+        cat_yolo_dir = yolo_dataset_dir(category, seed, base_dir=base_yolo_dir) if seed is not None else Path(base_yolo_dir) / category
         test_images_dir = cat_yolo_dir / "images" / "test"
         test_labels_dir = cat_yolo_dir / "labels" / "test"
         orig_yaml_path = cat_yolo_dir / "data.yaml"
@@ -275,7 +278,7 @@ class YOLOBranch:
         with open(orig_yaml_path, "r", encoding="utf-8") as f:
             orig_yaml = yaml.safe_load(f)
 
-        temp_base = Path(temp_dir) / category
+        temp_base = Path(temp_dir) / tag
         temp_base.mkdir(parents=True, exist_ok=True)
 
         results_by_shift: Dict[str, Dict[str, float]] = {}
